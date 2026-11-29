@@ -1,71 +1,57 @@
 {
   "schemaVersion": "wire.component-release/v1alpha2",
   "component": "sftd",
-  "version": "5.2.0",
-  "summary": "First sftd GA built by this repository's pipeline, from dev. It brings all the work that has been done since 5.0.80: the reworked Helm chart and the audio and video fixes for for the lip sync issue among others. Coming from a 5.0.x build, follow the 'Before upgrading' section of the 5.1.0 release note first. The chart is still published to the legacy charts-avs Helm repository, as well as to oci://quay.io/wire/charts/stable/sftd.",
+  "version": "5.2.1",
+  "summary": "Fix release for video quality, federated calls and stability: client video reaches its normal bitrate, video between federated SFTs no longer goes missing, a switched video tile no longer shows the previous user, and sftd no longer crashes under heavy join and leave or at the end of a SIGTERM drain. Nothing changes in the chart or its values: coming from 5.2.0 there is nothing to do. Coming from a 5.0.x build, follow the 'Before upgrading' section of the 5.2.0 release note first.",
   "upgrade_from": ">=5.0.80",
   "changes": [
     {
-      "kind": "changed",
-      "description": "The external IP helper image moved from initImage to externalIpHelper.image, the join-call proxy runs nginxinc/nginx-unprivileged as UID 101, and sftd_disco has its own image. If you mirror or override images, set externalIpHelper.image, drop Bitnami nginx overrides of joinCall.image, and mirror quay.io/wire/sftd_disco:1.1.1, docker.io/alpine/kubectl:1.35.1 and docker.io/nginxinc/nginx-unprivileged:1.29.5-alpine3.23-perl.",
-      "breaking": true,
+      "kind": "fixed",
+      "description": "Video quality: the transport-cc feedback the SFT sends to clients carried a timing error that made them see congestion, so they kept the video they send at 100-200 kbps, a few frames per second at low resolution. Clients now reach their normal bitrate. The feedback also handles duplicate, reordered and late packets and sequence jumps correctly.",
+      "breaking": false,
       "links": [
-        "https://github.com/wireapp/wire-avs-service/pull/41",
-        "https://github.com/wireapp/wire-avs-service/pull/46"
-      ]
-    },
-    {
-      "kind": "removed",
-      "description": "TURN discovery is gone from the chart. Remove multiSFT.discoveryRequired and multiSFT.turnDiscoveryURL from your values and set multiSFT.turnServerURI or multiSFT.turnServerURIs: with discoveryRequired: true left in, the StatefulSet references a missing volume and is rejected.",
-      "breaking": true,
-      "links": [
-        "https://github.com/wireapp/wire-avs-service/pull/35"
-      ]
-    },
-    {
-      "kind": "changed",
-      "description": "With gateway.enabled, HTTPS attaches through a ListenerSet and the GatewayClass defaults to envoy. Install Gateway API CRDs and a controller supporting v1 ListenerSet (tested with Envoy Gateway 1.9.2); an existing Gateway must admit the release namespace in allowedListeners; with a mergeGateways GatewayClass, set gateway.envoyProxy.create: false.",
-      "breaking": true,
-      "links": [
-        "https://github.com/wireapp/wire-avs-service/pull/59",
-        "https://github.com/wireapp/wire-avs-service/pull/60"
-      ]
-    },
-    {
-      "kind": "changed",
-      "description": "Versioning: releases are SemVer versions instead of 5.0.<build number>, and the image quay.io/wire/sftd and the Helm chart share that version, so the chart goes from its 0.x versions to 5.2.0. Install it from the charts-avs Helm repository or from oci://quay.io/wire/charts/stable/sftd; pre-releases are in oci://quay.io/wire/charts/dev/sftd. Releases prepared from dev are also pinned in wire-builds.",
-      "breaking": true,
-      "links": [
-        "https://github.com/wireapp/wire-avs-service/pull/68",
-        "https://github.com/wireapp/wire-avs-service/pull/75"
+        "https://github.com/wireapp/wire-avs-service/pull/85"
       ]
     },
     {
       "kind": "fixed",
-      "description": "Audio stream selection: a new speaker takes a free stream before taking over an active one, and only takes over a speaker who is quieter by a clear margin. This stops two speakers of similar level from alternating on the same stream, which garbled the audio. Streams whose sender has stopped for more than a second are freed, new participants start at silence instead of the loudest level, federated participants are compared with their own audio level instead of a level shared by the whole remote SFT, and a participant leaving no longer resets the streams of another call.",
+      "description": "Federated video: when users of a backend joined a call through more than one SFT, or through an SFT that is not the call's host, their video could be missing for the users of the other SFTs. Every SFT of a federated call now learns the video streams of every participant, SFTs resend them every 5 seconds so video recovers when a message between SFTs is lost, and video whose sender cannot be identified is no longer forwarded to clients, where it could show up in another user's tile since 5.0.99.",
       "breaking": false,
       "links": [
-        "https://github.com/wireapp/wire-avs-service/commit/0c03d6a",
-        "https://github.com/wireapp/wire-avs-service/commit/692fb2d",
-        "https://github.com/wireapp/wire-avs-service/commit/7095c4f",
-        "https://github.com/wireapp/wire-avs-service/commit/a035e42",
-        "https://github.com/wireapp/wire-avs-service/commit/50d46bf"
+        "https://github.com/wireapp/wire-avs-service/pull/86"
       ]
     },
     {
       "kind": "fixed",
-      "description": "Audio no longer becomes very delayed after a stream has been unused for a while: when a new source takes over a stream, its timestamps follow the time that has actually passed, so the receiver's jitter buffer does not grow.",
+      "description": "When a video tile switched to another participant, the receiver showed the previous participant's video under the new participant's name until the next keyframe. The SFT now switches a video stream to a new source only at a keyframe, and asks for one right away.",
       "breaking": false,
       "links": [
-        "https://github.com/wireapp/wire-avs-service/commit/633af34"
+        "https://github.com/wireapp/wire-avs-service/pull/87"
+      ]
+    },
+    {
+      "kind": "added",
+      "description": "Federated SFTs ping each other every 10 seconds and end a call 45 seconds after they last heard from the peer. A peer SFT that went away without ending its calls no longer leaves the call and a ghost participant behind until restart, and a draining SFT exits. An SFT without this change ignores the pings, so mixed versions keep federating during a rolling upgrade.",
+      "breaking": false,
+      "links": [
+        "https://github.com/wireapp/wire-avs-service/pull/91"
       ]
     },
     {
       "kind": "fixed",
-      "description": "In federated calls, video forwarding no longer uses uninitialised SSRCs when the sending participant is not found.",
+      "description": "A client call whose data channel is not up 45 seconds after the answer is ended. A client that left after DTLS but before its data channel was up kept its call, and its memory, on the SFT for about 5 minutes.",
       "breaking": false,
       "links": [
-        "https://github.com/wireapp/wire-avs-service/commit/a2e7b85"
+        "https://github.com/wireapp/wire-avs-service/pull/88"
+      ]
+    },
+    {
+      "kind": "fixed",
+      "description": "Crashes: in calls where many users leave and join (data channel payload list corruption), on a malformed message from a federated SFT, on the /debug endpoint while calls are active, and at the end of a SIGTERM drain with calls still present.",
+      "breaking": false,
+      "links": [
+        "https://github.com/wireapp/wire-avs-service/pull/88",
+        "https://github.com/wireapp/wire-avs-service/pull/87"
       ]
     }
   ],
