@@ -2411,6 +2411,7 @@ int reflow_alloc(struct iflow		**flowp,
 			    reflow_close,
 			    NULL, //reflow_get_stats,
 			    NULL, //reflow_get_audio_level
+			    NULL, //reflow_update_ssrc
 			    reflow_debug);
 	list_append(&g_reflow.rfl, &rf->le, rf);
 
@@ -4444,7 +4445,7 @@ static void reflow_remove_ssrc(struct reflow *rf, uint32_t ssrc)
 	if (!rf)
 		return;
 	
-	srtp_remove_stream(rf->srtp_tx, ssrc);
+	re_srtp_remove_stream(rf->srtp_tx, ssrc);
 }
 
 static void mf_remove_ssrc(struct mediaflow *mf, uint32_t ssrc)
