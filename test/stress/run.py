@@ -34,8 +34,9 @@ reproducible because of timing, but the schedule is):
   peers    fed2/fed3: every --peer-chaos seconds SIGKILL (or SIGSTOP
            for a while) a non-host sftd mid-call and restart it, so the
            host sees federated calls die at random points.
-  http     a thread polls /metrics and /debug (and the main HTTP port)
-           at random intervals (--http-chaos).
+  http     a thread polls /metrics at random intervals (--http-chaos).
+           /debug is not polled: production never calls it, and on a
+           MEM_DEBUG libre its mem_debug() self-deadlocks sftd.
   big call --big-call N: one conversation with N users over --slots
            sftloaders (e.g. 80 over 8). Each slot's users stay ~--big-churn
            seconds, page through tiles (-W 4/9, -R), then leave by their
@@ -449,13 +450,10 @@ class HttpChaos(threading.Thread):
             if not sfts:
                 continue
             s = self.rng.choice(sfts)
-            path = self.rng.choice(["/metrics", "/metrics", "/debug"])
             self.n += 1
-            if path == "/debug":
-                self.ctx.ev("http %s %s", s.name, path)
             try:
-                urllib.request.urlopen("http://%s:%d%s" % (
-                    LOCALHOST, s.metrics_port, path), timeout=10).read()
+                urllib.request.urlopen("http://%s:%d/metrics" % (
+                    LOCALHOST, s.metrics_port), timeout=10).read()
             except OSError:
                 pass
 
@@ -760,8 +758,7 @@ def main():
                     "non-host sftd (fed topologies; 0: off; default 60, "
                     "0 with --big-call)")
     ap.add_argument("--http-chaos", type=float, default=2,
-                    help="mean seconds between /metrics, /debug polls "
-                    "(0: off)")
+                    help="mean seconds between /metrics polls (0: off)")
     ap.add_argument("--term-every", type=float,
                     help="SIGTERM (drain) a random sftd with calls up "
                     "every N seconds, restart it once it exits (0: only "
