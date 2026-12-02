@@ -18,6 +18,12 @@ right stamp from every other participant, exiting non-zero otherwise.
 
 Everything runs natively on 127.0.0.1. Only the standard library is used.
 
+The "lost-streams" case checks that a lost CONF_STREAMS recovers (via the
+periodic CONF_STREAMS resync). It needs an sftd built with the
+fault-injection hook in sft-test-faults.patch (next to this script, not
+applied in the tree), and fails against a normal build. Usage is described
+at the top of the patch.
+
 Exit code: 0 = all checks passed, 1 = a check failed, 2 = setup error.
 """
 
@@ -226,6 +232,7 @@ class Sftd:
         self.args = args
         self.workdir = workdir
         self.proc = None
+        self.env = None
 
     def ports(self):
         return [self.port, self.metrics_port]
@@ -242,7 +249,7 @@ class Sftd:
                 "-u", self.url,
                 "-t", self.coturn.turn_url(),
                 "-s", secret_path]
-        self.proc = Proc(self.name, argv, self.workdir)
+        self.proc = Proc(self.name, argv, self.workdir, env=self.env)
         wait_until(self.name, lambda: tcp_open(self.port), self.proc)
 
 
@@ -262,9 +269,14 @@ def build_topology(args, workdir):
     if args.case == "star":
         sfts = [host, sft2, sft3]
         users = [("usera", host), ("userb", sft2), ("userc", sft3)]
-    elif args.case == "control":
+    elif args.case in ("control", "lost-streams"):
         sfts = [host, sft2]
         users = [("usera", host), ("userb", sft2)]
+        if args.case == "lost-streams":
+            # Needs an sftd built with sft-test-faults.patch: sftd-2 drops
+            # its first CONF_STREAMS to the host, as if lost over TURN.
+            sft2.env = dict(os.environ,
+                            SFT_TEST_DROP_CONF_STREAMS=str(args.drop_streams))
     else:
         raise SetupError("unknown case %s" % args.case)
 
@@ -395,6 +407,21 @@ def run(args):
     checks.check("servers alive until teardown", not died,
                  ", ".join("%s exit=%s" % kv for kv in died.items()))
 
+    if args.case == "lost-streams":
+        # Otherwise the case proves nothing
+        dropped = len(re.findall(r"TEST: dropping CONF_STREAMS",
+                                 sfts[1].proc.log()))
+        checks.check("lost-streams: %s dropped CONF_STREAMS" % sfts[1].name,
+                     dropped == args.drop_streams,
+                     "dropped %d of %d%s"
+                     % (dropped, args.drop_streams,
+                        "" if dropped else
+                        " (sftd built without sft-test-faults.patch?)"))
+        print("info: %s ssrc changes applied: %d" % (host.name, len(
+            re.findall(r"ecall_confstreams_handler\(\S+\): (?:part=\S+ "
+                       r"simulcast: hi:\d+->|participant not found)",
+                       host.proc.log()))))
+
     # --- sftloader / video ---
     out = sl.log()
     checks.check("sftloader finished in time", sl_code is not None,
@@ -472,9 +499,16 @@ def run(args):
 def main():
     ap = argparse.ArgumentParser(
         description="SFT federation over TURN end-to-end test")
-    ap.add_argument("--case", choices=["star", "control"], default="star",
+    ap.add_argument("--case", choices=["star", "control", "lost-streams"],
+                    default="star",
                     help="star: host + 2 non-host SFTs in domain B "
-                    "(default); control: host + 1 non-host SFT")
+                    "(default); control: host + 1 non-host SFT; "
+                    "lost-streams: control, with sftd-2 dropping its first "
+                    "CONF_STREAMS to the host (needs an sftd built with "
+                    "test/federation/sft-test-faults.patch)")
+    ap.add_argument("--drop-streams", type=int, default=2,
+                    help="lost-streams: CONF_STREAMS messages sftd-2 drops "
+                    "(default 2)")
     ap.add_argument("--sftd", default=os.environ.get("SFTD_BIN",
                                                      DEFAULT_SFTD))
     ap.add_argument("--sftloader", default=os.environ.get("SFTLOADER_BIN",
