@@ -1,0 +1,64 @@
+Fault-injection hook for test/federation/run.py --case lost-streams.
+
+NOT for production builds. It makes sftd silently drop the first N
+CONF_STREAMS messages it sends to other SFTs, as if they were lost on the
+TURN path, to check that the periodic CONF_STREAMS resync recovers the
+video. N comes from the SFT_TEST_DROP_CONF_STREAMS environment variable
+(unset or 0: nothing is dropped). Each drop is logged as
+"TEST: dropping CONF_STREAMS to SFT, <remaining> more to drop", which
+run.py checks to be sure the case actually tested something.
+
+Usage (from the repo root):
+
+    git apply test/federation/sft-test-faults.patch
+    make
+    cp sftd /tmp/sftd.faults
+    git apply -R test/federation/sft-test-faults.patch   # undo, don't commit it
+    python3 test/federation/run.py --case lost-streams --sftd /tmp/sftd.faults
+
+run.py sets SFT_TEST_DROP_CONF_STREAMS on sftd-2 (--drop-streams, default 2).
+Expected: PASS with the resync; without it usera never gets userb's video.
+If the patch no longer applies, re-add the two hunks below by hand at the
+top of send_streams_to_sft() in modules/sft/sft.c.
+
+diff --git a/modules/sft/sft.c b/modules/sft/sft.c
+--- a/modules/sft/sft.c
++++ b/modules/sft/sft.c
+@@ -2242,12 +2242,37 @@ static void sft_send_propsyncs(struct call *call)
+ 	}
+ }
+ 
++/* TEST ONLY (test/federation/sft-test-faults.patch):
++ * SFT_TEST_DROP_CONF_STREAMS=<n> silently drops the first n CONF_STREAMS
++ * messages sent to other SFTs, like a lost packet on the TURN path.
++ */
++static bool test_drop_conf_streams(void)
++{
++	static int ndrop = -1;
++	const char *env;
++
++	if (ndrop < 0) {
++		env = getenv("SFT_TEST_DROP_CONF_STREAMS");
++		ndrop = env ? atoi(env) : 0;
++	}
++	if (ndrop <= 0)
++		return false;
++
++	--ndrop;
++	warning("TEST: dropping CONF_STREAMS to SFT, %d more to drop\n",
++		ndrop);
++	return true;
++}
++
+ /* Send a CONF_STREAMS message to another SFT */
+ static int send_streams_to_sft(struct call *rcall, struct econn_message *msg)
+ {
+ 	char *mstr = NULL;
+ 	int err = 0;
+ 
++	if (test_drop_conf_streams())
++		return 0;
++
+ 	str_ncpy(msg->dest_userid, rcall->federate.dstid,
+ 		 ARRAY_SIZE(msg->dest_userid));
+ 

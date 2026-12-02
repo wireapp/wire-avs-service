@@ -215,15 +215,27 @@ struct nack_entry {
 	int nlost;
 };
 
-struct ssrcv_update {
-	struct call *call;
-	struct call *rcall;
+/* Video ssrcs received in a CONF_STREAMS for a participant that we
+ * do not know about yet (the CONF_PART introducing it has not arrived).
+ * Applied once the participant shows up.
+ */
+struct pending_stream {
+	char userid[ECONN_ID_LEN];
+	char clientid[ECONN_ID_LEN];
+	uint32_t hi;
+	uint32_t lo;
+
+	struct le le;
 };
 
 #define TIMEOUT_SETUP 10000
 #define TIMEOUT_CONN 45000
 /* PING-Req interval on SFT <-> SFT calls, see sft_ping_start() */
 #define TIMEOUT_SFT_PING 10000
+/* CONF_STREAMS resync interval on SFT <-> SFT calls,
+ * see sft_streams_start()
+ */
+#define TIMEOUT_SFT_STREAMS 5000
 #define TIMEOUT_RR 500
 #define TIMEOUT_TWCC 64
 /* Max transport seq distance from the expected base before resyncing */
@@ -464,12 +476,14 @@ struct call {
 
 	struct list partl;
 	struct list sft_partl;
+	struct list pending_streaml; /* struct pending_stream */
 
 	struct le group_le;
 
 	struct tmr tmr_setup;
 	struct tmr tmr_conn;
 	struct tmr tmr_ping;
+	struct tmr tmr_streams;
 	struct tmr tmr_rr;
 	struct tmr tmr_fir;
 	struct tmr tmr_q;
@@ -1728,6 +1742,14 @@ static struct rtp_stream *video_stream_find(struct call *fcall,
 	struct le *le;
 	const char *userid;
 
+	/* An unknown source (e.g. a federated participant whose video
+	 * ssrcs we have not received yet) has ssrc 0. It must not match
+	 * the streams whose ssrc has not been learnt yet (also 0), or its
+	 * packets get mixed into another user's stream.
+	 */
+	if (!ssrc)
+		return NULL;
+
 	lock_write_get(call->lock);
 
 	for(le = call->video.select.streaml.head; !found && le; le = le->next) {
@@ -2176,25 +2198,31 @@ static void process_dd(struct call *call,
 	}
 }
 
-static void append_stream(struct econn_message *msg, struct call *call)
+static void append_stream_info(struct econn_message *msg,
+			       const char *userid, const char *clientid,
+			       uint32_t hi, uint32_t lo)
 {
 	struct econn_stream_info *sinfo;
 
 	sinfo = mem_zalloc(sizeof(*sinfo), NULL);
 	if (!sinfo) {
-		warning("append_stream: call(%p): cannot allocate sinfo\n",
-			call);
+		warning("append_stream_info: cannot allocate sinfo\n");
 		return;
 	}
-	str_ncpy(sinfo->userid, call->userid,
-		 ARRAY_SIZE(sinfo->userid));
+	str_ncpy(sinfo->userid, userid, ARRAY_SIZE(sinfo->userid));
 	sinfo->quality = 0;
-	str_ncpy(sinfo->ssrcv.clientid, call->clientid,
+	str_ncpy(sinfo->ssrcv.clientid, clientid,
 		 sizeof(sinfo->ssrcv.clientid));
-	sinfo->ssrcv.hi = call->video.hi.ssrc;
-	sinfo->ssrcv.lo = call->video.lo.ssrc;
+	sinfo->ssrcv.hi = hi;
+	sinfo->ssrcv.lo = lo;
 
 	list_append(&msg->u.confstreams.streaml, &sinfo->le, sinfo);
+}
+
+static void append_stream(struct econn_message *msg, struct call *call)
+{
+	append_stream_info(msg, call->userid, call->clientid,
+			   call->video.hi.ssrc, call->video.lo.ssrc);
 }
 
 static void sft_send_propsyncs(struct call *call)
@@ -2214,13 +2242,104 @@ static void sft_send_propsyncs(struct call *call)
 	}
 }
 
+/* Send a CONF_STREAMS message to another SFT */
+static int send_streams_to_sft(struct call *rcall, struct econn_message *msg)
+{
+	char *mstr = NULL;
+	int err = 0;
+
+	str_ncpy(msg->dest_userid, rcall->federate.dstid,
+		 ARRAY_SIZE(msg->dest_userid));
+
+	if (rcall->dc_estab) {
+		err = send_dce_msg(rcall, msg);
+	}
+	else if (rcall->sft_cid) {
+		err = econn_message_encode(&mstr, msg);
+		if (!err) {
+			tc_send(rcall->federate.tc,
+				&rcall->sft_tuple, rcall->sft_cid,
+				(uint8_t *)mstr, str_len(mstr));
+		}
+	}
+	else {
+		err = ENOTCONN;
+	}
+
+	if (err) {
+		warning("send_streams_to_sft(%p): failed: %m\n", rcall, err);
+	}
+
+	mem_deref(mstr);
+
+	return err;
+}
+
+/* Can we send a message to this SFT call? A non-host SFT federating
+ * over TURN keeps its SFT call provisional (isprov) for the whole call,
+ * since there is neither an HTTP response nor a datachannel to
+ * promote it, so isprov must not be used for this.
+ */
+static bool sft_call_reachable(const struct call *call)
+{
+	return call->issft && (call->dc_estab || call->sft_cid);
+}
+
+/* Send a CONF_STREAMS message to every SFT in the group, except
+ * exclude (normally the SFT the information came from).
+ */
+static void send_streams_to_sfts(struct group *group,
+				 struct call *exclude,
+				 struct econn_message *msg)
+{
+	struct call **sftv = NULL;
+	size_t sftc = 0;
+	size_t n = 0;
+	size_t i;
+	struct le *le;
+
+	if (!group)
+		return;
+
+	/* Collect the SFT calls under the lock, send outside of it */
+	lock_write_get(g_sft->lock);
+	LIST_FOREACH(&group->calll, le) {
+		struct call *gc = le->data;
+
+		if (gc && sft_call_reachable(gc) && gc != exclude)
+			++sftc;
+	}
+	if (sftc)
+		sftv = mem_zalloc(sftc * sizeof(*sftv), NULL);
+	if (sftv) {
+		LIST_FOREACH(&group->calll, le) {
+			struct call *gc = le->data;
+
+			if (n < sftc && gc && sft_call_reachable(gc)
+			    && gc != exclude) {
+				sftv[n++] = mem_ref(gc);
+			}
+		}
+	}
+	lock_rel(g_sft->lock);
+
+	for (i = 0; i < n; ++i) {
+		send_streams_to_sft(sftv[i], msg);
+		mem_deref(sftv[i]);
+	}
+	mem_deref(sftv);
+}
+
+/* Send the video ssrcs of every participant we know about to the
+ * SFT call. These are our own clients, and, if we are the host SFT,
+ * also the participants behind the other federated SFTs, since we
+ * are the only one connected to all of them.
+ */
 static void sft_send_conf_streams(struct call *call)
 {
 	struct econn_message *msg = NULL;
 	struct group *group = NULL;
-	char *mstr = NULL;
 	struct le *le;
-	int err = 0;
 
 	if (!call)
 		return;
@@ -2231,102 +2350,244 @@ static void sft_send_conf_streams(struct call *call)
 		return;
 	}
 
-	if (!call->sft_cid) {
-		warning("sft_send_confstreams(%p): no cid for call\n", call);
-		return;
-	}
-
 	msg = econn_message_alloc();
 	if (!msg) {
 		warning("sft_send_confstreams(%p): no message\n", call);
 		goto out;
 	}
 	econn_message_init(msg, ECONN_CONF_STREAMS, group->id);
-	str_ncpy(msg->dest_userid, call->federate.dstid,
-		 ARRAY_SIZE(msg->dest_userid));
 	msg->resp = true;
 
+	lock_write_get(g_sft->lock);
 	LIST_FOREACH(&group->calll, le) {
 		struct call *gc = le->data;
+		struct le *ple;
 
-		if (!gc->issft)
-			append_stream(msg, gc);
+		if (!gc)
+			continue;
+
+		if (!gc->issft) {
+			/* Nothing to tell before the ssrcs are learnt */
+			if (gc->video.hi.ssrc || gc->video.lo.ssrc)
+				append_stream(msg, gc);
+			continue;
+		}
+
+		if (!group->sft.ishost || gc == call)
+			continue;
+
+		LIST_FOREACH(&gc->partl, ple) {
+			struct participant *rpart = ple->data;
+
+			/* Only the participants behind the other SFT */
+			if (!rpart || rpart->call || !rpart->userid)
+				continue;
+			if (!rpart->simulcast.ssrcv_hi
+			    && !rpart->simulcast.ssrcv_lo)
+				continue;
+
+			append_stream_info(msg, rpart->userid,
+					   rpart->clientid ? rpart->clientid
+							   : "_",
+					   rpart->simulcast.ssrcv_hi,
+					   rpart->simulcast.ssrcv_lo);
+		}
 	}
+	lock_rel(g_sft->lock);
 
-	err = econn_message_encode(&mstr, msg);
-	if (err) {
-		warning("sft_send_confstreams(%p): ssrcv_timeout: failed to "
-			"encode message: %m\n", call, err);
+	if (list_isempty(&msg->u.confstreams.streaml))
 		goto out;
-	}
-	else {
-		tc_send(call->federate.tc,
-			&call->sft_tuple, call->sft_cid,
-			(uint8_t *)mstr, str_len(mstr));
-	}
+
+	/* Sent every TIMEOUT_SFT_STREAMS, the receiver logs what changes */
+	debug("sft_send_confstreams(%p): sending %u streams\n",
+	      call, (uint32_t)list_count(&msg->u.confstreams.streaml));
+
+	send_streams_to_sft(call, msg);
 
  out:
-	mem_deref(mstr);
 	mem_deref(msg);
 }
 
+/* The video ssrcs of one of our clients have been learnt (or changed),
+ * let every federated SFT know about them.
+ */
 static void ssrcv_timeout_handler(void *arg)
 {
-	struct ssrcv_update *ssu = arg;
+	struct call *call = arg;
 	struct econn_message *msg = NULL;
-	struct call *call = ssu->call;
-	struct call *rcall = ssu->rcall;
-	int err = 0;
+
+	if (!call->group)
+		goto out;
 
 	msg = econn_message_alloc();
 	if (!msg) {
 		warning("call(%p): ssrcv_timeout_handler no message\n", call);
 		goto out;
 	}
-	econn_message_init(msg, ECONN_CONF_STREAMS,
-			   call->group ? call->group->id : "sft");
-	str_ncpy(msg->dest_userid, rcall->federate.dstid,
-		 ARRAY_SIZE(msg->dest_userid));
+	econn_message_init(msg, ECONN_CONF_STREAMS, call->group->id);
 	msg->resp = true;
 
 	append_stream(msg, call);
 
-	if (rcall->dc_estab) {
-		err = send_dce_msg(rcall, msg);
-		if (err) {
-			warning("call(%p): ssrcv_timeout_handler: "
-				"send_dce failed: %m\n",
-				call, err);
-			goto out;
-		}
-	}
-	else if (rcall->sft_cid) {
-		char *mstr;
+	info("call(%p): ssrcv_timeout: hi:%u lo:%u\n",
+	     call, call->video.hi.ssrc, call->video.lo.ssrc);
 
-		err = econn_message_encode(&mstr, msg);
-		if (err) {
-			warning("call(%p): ssrcv_timeout: failed to "
-				"encode message: %m\n", call, err);
-		}
-		else {
-			tc_send(rcall->federate.tc,
-				&rcall->sft_tuple, rcall->sft_cid,
-				(uint8_t *)mstr, str_len(mstr));
-			mem_deref(mstr);
-		}
-	}
+	send_streams_to_sfts(call->group, NULL, msg);
 
  out:
 	mem_deref(msg);
-	mem_deref(ssu);
+	mem_deref(call); /* ref taken when the timer was started */
 }
 
-static void ssu_destructor(void *arg)
+/* CONF_STREAMS resync on SFT <-> SFT calls.
+ *
+ * Video from a federated participant is only forwarded to our clients
+ * once we know both the participant (CONF_PART) and its video ssrcs
+ * (CONF_STREAMS). An SFT learns the ssrcs of its own clients from
+ * their first video packets and tells the other SFTs once, see
+ * ssrcv_timeout_handler(). If that update was lost (it has no delivery
+ * guarantee over TURN) nothing sent it again, and that video stayed
+ * missing for the rest of the call.
+ *
+ * Each SFT now sends a full snapshot of the streams it knows of
+ * (sft_send_conf_streams()) on every SFT call:
+ *  - right away when the link comes up and with every CONF_PART-Req
+ *    to the host, see sft_streams_start(),
+ *  - and every TIMEOUT_SFT_STREAMS after that.
+ * A snapshot carries the sender's current ssrcs, applying it again
+ * changes nothing, and the host only relays what changed. CONF_PART
+ * is not resent periodically: the host forwards it to all clients,
+ * which use it for media key derivation.
+ */
+static void sft_streams_handler(void *arg)
 {
-	struct ssrcv_update *ssu = arg;
+	struct call *call = arg;
 
-	mem_deref(ssu->call);
-	mem_deref(ssu->rcall);
+	/* Closed call, close_call() took it out of the group */
+	if (!call->group || !call->group_le.list)
+		return;
+
+	if (sft_call_reachable(call))
+		sft_send_conf_streams(call);
+
+	tmr_start(&call->tmr_streams, TIMEOUT_SFT_STREAMS,
+		  sft_streams_handler, call);
+}
+
+static int sft_streams_task(struct call *call, void *arg)
+{
+	(void)arg;
+
+	if (!call->group || !call->group_le.list)
+		return 0;
+
+	/* (Re)start the timer to send a snapshot now, the next
+	 * one follows TIMEOUT_SFT_STREAMS later
+	 */
+	tmr_start(&call->tmr_streams, 0, sft_streams_handler, call);
+
+	return 0;
+}
+
+/* Send a CONF_STREAMS snapshot to this SFT call now and keep
+ * resending it periodically. Runs the timer on the call's worker,
+ * the callers run on different threads. May be called with
+ * g_sft->lock held.
+ */
+static void sft_streams_start(struct call *call)
+{
+	int err;
+
+	if (!call || !call->issft)
+		return;
+
+	err = assign_task(call, sft_streams_task, NULL, false);
+	if (err) {
+		warning("sft_streams_start(%p): assign_task failed: %m\n",
+			call, err);
+	}
+}
+
+/* Federated participants are identified by a per-client hash as
+ * userid and "_" as clientid, treat a missing clientid the same way.
+ */
+static const char *pending_clientid(const char *clientid)
+{
+	return str_isset(clientid) ? clientid : "_";
+}
+
+static struct pending_stream *pending_stream_find(struct call *call,
+						  const char *userid,
+						  const char *clientid)
+{
+	struct le *le;
+
+	clientid = pending_clientid(clientid);
+
+	LIST_FOREACH(&call->pending_streaml, le) {
+		struct pending_stream *ps = le->data;
+
+		if (streq(ps->userid, userid)
+		    && streq(ps->clientid, clientid))
+			return ps;
+	}
+
+	return NULL;
+}
+
+/* Returns true if the pending ssrcs changed */
+static bool pending_stream_set(struct call *call,
+			       const char *userid, const char *clientid,
+			       uint32_t hi, uint32_t lo)
+{
+	struct pending_stream *ps;
+	bool changed = false;
+
+	ps = pending_stream_find(call, userid, clientid);
+	if (!ps) {
+		ps = mem_zalloc(sizeof(*ps), NULL);
+		if (!ps)
+			return false;
+		str_ncpy(ps->userid, userid, sizeof(ps->userid));
+		str_ncpy(ps->clientid, pending_clientid(clientid),
+			 sizeof(ps->clientid));
+		list_append(&call->pending_streaml, &ps->le, ps);
+	}
+	if (hi && hi != ps->hi) {
+		ps->hi = hi;
+		changed = true;
+	}
+	if (lo && lo != ps->lo) {
+		ps->lo = lo;
+		changed = true;
+	}
+
+	return changed;
+}
+
+/* Apply (and drop) any ssrcs received before the participant was known */
+static void pending_stream_apply(struct call *call,
+				 struct participant *part)
+{
+	struct pending_stream *ps;
+
+	if (!part->userid)
+		return;
+
+	ps = pending_stream_find(call, part->userid, part->clientid);
+	if (!ps)
+		return;
+
+	info("pending_stream_apply(%p): part=%s.%s hi:%u lo:%u\n",
+	     call, ps->userid, ps->clientid, ps->hi, ps->lo);
+
+	if (ps->hi)
+		part->simulcast.ssrcv_hi = ps->hi;
+	if (ps->lo)
+		part->simulcast.ssrcv_lo = ps->lo;
+
+	list_unlink(&ps->le);
+	mem_deref(ps);
 }
 
 static void process_rtp(struct call *call,
@@ -2698,6 +2959,17 @@ static void process_rtp(struct call *call,
 	/* Reset data to start of packet */
 	mb->pos = pos;
 
+	/* Our client's video ssrcs changed, tell all federated SFTs.
+	 * A single timer for all of them: (re)starting it per SFT would
+	 * replace the pending update, so only the last SFT got it.
+	 * If an update is already pending, it will pick up the new
+	 * ssrcs when it fires.
+	 */
+	if (update_ssrcv && group && !tmr_isrunning(&call->video.tmr_ssrcv)) {
+		tmr_start(&call->video.tmr_ssrcv, 0,
+			  ssrcv_timeout_handler, mem_ref(call));
+	}
+
 	// Send same packet to all members of this group
 	have_parts = true;
 	
@@ -2739,20 +3011,6 @@ static void process_rtp(struct call *call,
 		     ssrc, is_selective, aulevel,
 		     rcall->issft ? "SFT" : "CLI", rcall, rcall->mf);
 #endif
-		if (rcall->issft) {
-			if (update_ssrcv) {
-				struct ssrcv_update *ssu;
-
-				ssu = mem_zalloc(sizeof(*ssu), ssu_destructor);
-				if (ssu) {
-					ssu->call = mem_ref(call);
-					ssu->rcall = mem_ref(rcall);
-					tmr_start(&call->video.tmr_ssrcv, 0,
-						  ssrcv_timeout_handler, ssu);
-				}
-			}
-		}
-
 		/* Clamp to absoulte silence */
 		if (aulevel >= AUDIO_LEVEL_SILENCE) {
 			aulevel = AUDIO_LEVEL_ABS_SILENCE;
@@ -2832,6 +3090,17 @@ static void process_rtp(struct call *call,
 				fdiff = call->screenshare ? TIMEOUT_SCREENSHARE_HI_FRAME
 					                  : TIMEOUT_VIDEO_HI_FRAME;
 				has_hi = (now - call->video.hi.ts) < fdiff;
+			}
+
+			/* Video whose source we cannot identify (a federated
+			 * participant whose ssrcs we have not received yet)
+			 * can't be attributed by the client (csrc would be 0),
+			 * and must not take a stream from a known source.
+			 * Raw forwarding to other SFTs above is unaffected.
+			 */
+			if (rst == RTP_STREAM_TYPE_VIDEO && !ssrcv) {
+				deref_locked(rcall);
+				continue;
 			}
 
 			if (rst == RTP_STREAM_TYPE_VIDEO
@@ -3837,6 +4106,12 @@ static int send_conf_part(struct call *call, uint64_t ts,
 				mem_deref(mstr);
 			}
 		}
+
+		/* CONF_PART-Req to the host: send our streams along,
+		 * the host answers with its own snapshot
+		 */
+		if (call->issft && !resp)
+			sft_streams_start(call);
 	}
 
  out:
@@ -4334,6 +4609,7 @@ static void icall_datachan_estab_handler(struct icall *icall,
 			send_conf_conn(call, false, NULL, call->callid, NULL);
 		}
 		sft_ping_start(call);
+		sft_streams_start(call);
 	}
 	else {
 		tmr_start(&call->tmr_fir, avs_service_fir_timeout(),
@@ -4563,6 +4839,7 @@ static void call_close_handler(struct call *call, bool locked)
 	info("call_close_handler(%p): group=%p\n", call, group);
 	tmr_cancel(&call->tmr_conn);
 	tmr_cancel(&call->tmr_ping);
+	tmr_cancel(&call->tmr_streams);
 
 	issft = call->issft;
 	if (group) {
@@ -5002,6 +5279,7 @@ static void call_destructor(void *arg)
 	tmr_cancel(&call->tmr_fir);
 	tmr_cancel(&call->tmr_conn);
 	tmr_cancel(&call->tmr_ping);
+	tmr_cancel(&call->tmr_streams);
 	tmr_cancel(&call->tmr_q);
 	tmr_cancel(&call->video.tmr_ssrcv);
 	lock_write_get(call->twcc.lock);
@@ -5013,6 +5291,7 @@ static void call_destructor(void *arg)
 
 	close_call(call);
 	list_flush(&call->partl);
+	list_flush(&call->pending_streaml);
 
 	mem_deref(call->turnv);
 	mem_deref(call->callid);
@@ -5230,6 +5509,7 @@ static void sft_confpart_handler(const struct econn_message *msg,
 			rpart->simulcast = tpart->simulcast;
 			rpart->level = tpart->level;
 		}
+		pending_stream_apply(call, rpart);
 		//rpart->ts = call->join_ts + part->ts;
 		rpart->ix = group ? group->part_ix++ : 0;
 
@@ -5428,38 +5708,110 @@ static void ecall_confstreams_handler(struct ecall *ecall,
 	struct le *le;
 	bool ishost = call->group ? call->group->sft.ishost : false;
 
-	info("ecall_confstreams_handler(%p): issft=%d(ishost=%d) ecall=%p group=%p n=%d\n",
-	     call, call->issft, ishost, ecall, call->group,
-	     (int)list_count(&msg->u.confstreams.streaml));
+	/* SFT calls get a CONF_STREAMS every TIMEOUT_SFT_STREAMS,
+	 * changes are logged below
+	 */
+	if (call->issft) {
+		debug("ecall_confstreams_handler(%p): issft=%d(ishost=%d) "
+		      "ecall=%p group=%p n=%d\n",
+		      call, call->issft, ishost, ecall, call->group,
+		      (int)list_count(&msg->u.confstreams.streaml));
+	}
+	else {
+		info("ecall_confstreams_handler(%p): issft=%d(ishost=%d) "
+		     "ecall=%p group=%p n=%d\n",
+		     call, call->issft, ishost, ecall, call->group,
+		     (int)list_count(&msg->u.confstreams.streaml));
+	}
 
 	if (call->issft) {
 		struct list *partl = ishost ? &call->partl : &call->sft_partl;
+		struct econn_message *rmsg = NULL;
+
+		/* As host, relay the streams to the other SFTs, they
+		 * have no other way of learning about them
+		 */
+		if (ishost && call->group) {
+			rmsg = econn_message_alloc();
+			if (rmsg) {
+				econn_message_init(rmsg, ECONN_CONF_STREAMS,
+						   call->group->id);
+				rmsg->resp = true;
+			}
+		}
 
 		LIST_FOREACH(&msg->u.confstreams.streaml, le) {
 			struct econn_stream_info *si = le->data;
 			struct participant *part;
+			bool changed = false;
+
+			if (!si->ssrcv.hi && !si->ssrcv.lo)
+				continue;
 
 			part = find_part_by_userclient(partl,
 						       si->userid,
 						       "_",
 						       0,
 						       0);
-			info("ecall_confstreams_handler(%p): part=%p(%s.%s) "
-			     "simulcast: hi:%u lo:%u\n",
-			     call, part, si->userid, si->ssrcv.clientid,
-			     si->ssrcv.hi, si->ssrcv.lo);
-
 			if (part) {
-				if (si->ssrcv.hi)
+				uint32_t ohi = part->simulcast.ssrcv_hi;
+				uint32_t olo = part->simulcast.ssrcv_lo;
+
+				if (si->ssrcv.hi && si->ssrcv.hi != ohi) {
 					part->simulcast.ssrcv_hi = si->ssrcv.hi;
-				if (si->ssrcv.lo)
+					changed = true;
+				}
+				if (si->ssrcv.lo && si->ssrcv.lo != olo) {
 					part->simulcast.ssrcv_lo = si->ssrcv.lo;
+					changed = true;
+				}
+				if (changed) {
+					info("ecall_confstreams_handler(%p): "
+					     "part=%p(%s.%s) simulcast: "
+					     "hi:%u->%u lo:%u->%u\n",
+					     call, part, si->userid,
+					     si->ssrcv.clientid,
+					     ohi, part->simulcast.ssrcv_hi,
+					     olo, part->simulcast.ssrcv_lo);
+				}
 			}
 			else {
-				warning("ecall_confstreams_handler(%p): participant not found: %s.%s\n",
-					call, si->userid, si->ssrcv.clientid);
+				/* The CONF_PART introducing this participant
+				 * has not arrived yet, keep the ssrcs until
+				 * it does, otherwise its video is never
+				 * forwarded.
+				 */
+				changed = pending_stream_set(call, si->userid,
+							     si->ssrcv.clientid,
+							     si->ssrcv.hi,
+							     si->ssrcv.lo);
+				if (changed) {
+					info("ecall_confstreams_handler(%p): "
+					     "participant not found: %s.%s "
+					     "hi:%u lo:%u, keeping as "
+					     "pending\n",
+					     call, si->userid,
+					     si->ssrcv.clientid,
+					     si->ssrcv.hi, si->ssrcv.lo);
+				}
+			}
+
+			/* Only relay what changed: the periodic snapshots
+			 * the host sends to each SFT already carry
+			 * everything, relaying every snapshot would multiply
+			 * the traffic by the number of SFTs.
+			 */
+			if (rmsg && changed) {
+				append_stream_info(rmsg, si->userid,
+						   si->ssrcv.clientid,
+						   si->ssrcv.hi, si->ssrcv.lo);
 			}
 		}
+
+		if (rmsg && !list_isempty(&rmsg->u.confstreams.streaml))
+			send_streams_to_sfts(call->group, call, rmsg);
+		mem_deref(rmsg);
+
 		return;
 	}
 	
@@ -5569,6 +5921,8 @@ static void ecall_confmsg_handler(struct ecall *ecall,
 				/* Only host SFTs receive CONFCONN-Reqs */
 				group->sft.ishost = !msg->resp;
 				send_conf_conn(call, true, NULL, call->callid, call->federate.dstid);
+				/* The call is in the group now */
+				sft_streams_start(call);
 				lock_rel(g_sft->lock);
 			}
 		}
@@ -5838,6 +6192,7 @@ static int alloc_call(struct call **callp, struct sft *sft,
 	tmr_init(&call->tmr_setup);
 	tmr_init(&call->tmr_conn);
 	tmr_init(&call->tmr_ping);
+	tmr_init(&call->tmr_streams);
 	tmr_init(&call->tmr_rr);
 	tmr_init(&call->tmr_fir);
 
@@ -6261,6 +6616,7 @@ static struct call *federate_request(struct group *group,
 		}
 		/* Both SFTs know each other's call id now */
 		sft_ping_start(call);
+		sft_streams_start(call);
 		ecall_confmsg_handler(NULL, cmsg, call);
 		break;
 
