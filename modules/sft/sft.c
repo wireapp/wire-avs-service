@@ -1588,9 +1588,11 @@ static void update_twcc(struct twcc *twcc,
 		 * resync rather than reporting thousands of lost packets
 		 * (oversized feedback) or ignoring everything that
 		 * follows. Require two consecutive far-away packets so
-		 * that a single stray packet does not cause a resync.
+		 * that a single stray packet does not cause a resync;
+		 * a duplicate of the stray packet does not count.
 		 */
-		if (twcc->resync_seq < 0 || rdiff > TWCC_MAX_SEQ_GAP
+		if (twcc->resync_seq < 0 || rdiff == 0
+		    || rdiff > TWCC_MAX_SEQ_GAP
 		    || rdiff < -TWCC_MAX_SEQ_GAP) {
 			twcc->resync_seq = (uint16_t)wseq;
 			goto out;
