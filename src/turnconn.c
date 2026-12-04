@@ -936,7 +936,7 @@ int turnconn_alloc(struct turn_conn **connp,
 	}
 	else {
 		err = turnconn_start(tc, connl,
-				     &uri.addr, uri.proto, false,
+				     &uri.addr, uri.proto, uri.secure,
 				     turn->username, turn->credential,
 				     AF_INET, NULL,
 				     LAYER_STUN, LAYER_TURN,
