@@ -44,6 +44,8 @@
 #include "avs_service_turn.h"
 #include "dce.h"
 
+#include <openssl/ssl.h>
+
 #ifdef __APPLE__
 #       include "TargetConditionals.h"
 #endif
@@ -6164,6 +6166,36 @@ static const char *cipherv[] = {
 };
 
 
+/*
+ * Keep the DTLS handshake as it was with OpenSSL: DTLS 1.2 only, classical
+ * ECDHE groups. BoringSSL's DTLS_method() defaults to max DTLS 1.3 and offers
+ * X25519MLKEM768 first, and SSL_CTX_set_ecdh_auto() is a no-op there.
+ * With OpenSSL (make OPENSSL=1) the cap is a no-op: it has no DTLS 1.3.
+ */
+static int dtls_set_proto(struct tls *dtls)
+{
+	SSL_CTX *ctx = tls_openssl_context(dtls);
+
+	if (!ctx)
+		return EINVAL;
+
+	if (!SSL_CTX_set_min_proto_version(ctx, DTLS1_2_VERSION) ||
+	    !SSL_CTX_set_max_proto_version(ctx, DTLS1_2_VERSION)) {
+		warning("reflow: failed to set DTLS version\n");
+		return EINVAL;
+	}
+
+#ifdef USE_BORINGSSL
+	if (!SSL_CTX_set1_groups_list(ctx, "X25519:P-256:P-384")) {
+		warning("reflow: failed to set DTLS groups\n");
+		return EINVAL;
+	}
+#endif
+
+	return 0;
+}
+
+
 static int init_dtls(struct tls **dtlsp)
 {
 	int err;
@@ -6177,6 +6209,10 @@ static int init_dtls(struct tls **dtlsp)
 	}
 
 	err = cert_enable_ecdh(dtls);
+	if (err)
+		goto out;
+
+	err = dtls_set_proto(dtls);
 	if (err)
 		goto out;
 

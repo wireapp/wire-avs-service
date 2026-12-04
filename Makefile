@@ -171,15 +171,17 @@ else
 TLS_CXXLIB := -lstdc++
 endif
 
-# USE_OPENSSL: re_sha.h must use <openssl/sha.h>, as libre itself does;
-# its own SHA_CTX typedef clashes with BoringSSL's base.h.
-CPPFLAGS := -I$(BORINGSSL_PATH)/include -DUSE_BORINGSSL -DUSE_OPENSSL \
-	$(CPPFLAGS)
+CPPFLAGS := -I$(BORINGSSL_PATH)/include -DUSE_BORINGSSL $(CPPFLAGS)
 TLS_LIBS := $(RE_BSSL_LIB) $(BORINGSSL_LIBS)
 else
 TLS_LIBS := -lre -lssl -lcrypto
 BIN_SUFFIX := -openssl
 endif
+
+# USE_OPENSSL, as libre is built: re_sha.h must use <openssl/sha.h> (its own
+# SHA_CTX typedef clashes with BoringSSL's base.h), and re_tls.h only
+# declares tls_openssl_context() with it.
+CPPFLAGS := -DUSE_OPENSSL $(CPPFLAGS)
 
 LIBS	+= -lavscore -lrew $(TLS_LIBS) -lsodium -lusrsctp $(TLS_CXXLIB) \
 	-lm -lpthread -ldl
