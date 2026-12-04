@@ -28,6 +28,10 @@ Cases: `star` (default, host + 2 non-host SFTs), `control` (host + 1),
 `tiles` (rotating video tiles), `lost-streams` (needs an sftd built with
 `federation/sft-test-faults.patch`, see the top of the patch).
 
+`federation/sft-dtls-loss.patch` adds DTLS packet loss to sftd for
+handshake-under-loss tests (env `SFT_TEST_DTLS_LOSS*`, see the top of the
+patch).
+
 ## memleak/run.py
 
 Topologies `single`, `fed2`, `fed3`; call modes `clean`, `abrupt`,
