@@ -31,7 +31,6 @@
 #include "avs_icall.h"
 #include "avs_iflow.h"
 #include "avs_extmap.h"
-#include "avs_cert.h"
 #include "reflow.h"
 #include "vidcodec.h"
 #include "avs_network.h"
@@ -6169,7 +6168,8 @@ static const char *cipherv[] = {
 /*
  * Keep the DTLS handshake as it was with OpenSSL: DTLS 1.2 only, classical
  * ECDHE groups. BoringSSL's DTLS_method() defaults to max DTLS 1.3 and offers
- * X25519MLKEM768 first, and SSL_CTX_set_ecdh_auto() is a no-op there.
+ * X25519MLKEM768 first. This replaces avs cert_enable_ecdh()
+ * (SSL_CTX_set_ecdh_auto), which is a no-op in OpenSSL 3 and BoringSSL.
  * With OpenSSL (make OPENSSL=1) the cap is a no-op: it has no DTLS 1.3.
  */
 static int dtls_set_proto(struct tls *dtls)
@@ -6208,10 +6208,6 @@ static int init_dtls(struct tls **dtlsp)
 		goto out;
 	}
 
-	err = cert_enable_ecdh(dtls);
-	if (err)
-		goto out;
-
 	err = dtls_set_proto(dtls);
 	if (err)
 		goto out;
@@ -6222,7 +6218,7 @@ static int init_dtls(struct tls **dtlsp)
 		goto out;
 
 	info("msystem: generating ECDSA certificate\n");
-	err = cert_tls_set_selfsigned_ecdsa(dtls, "prime256v1");
+	err = dtls_set_selfsigned_ecdsa(dtls);
 	if (err) {
 		warning("msystem: failed to generate ECDSA"
 			" certificate"
