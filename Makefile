@@ -169,11 +169,13 @@ BORINGSSL_BUILD := $(BUILD)/boringssl
 BORINGSSL_LIBS  := $(BORINGSSL_BUILD)/libssl.a $(BORINGSSL_BUILD)/libcrypto.a
 BORINGSSL_STAMP := $(BORINGSSL_BUILD)/.built
 
-# BoringSSL's libcrypto has C++ parts
+# BoringSSL's libcrypto has C++ parts. On Linux it is compiled against
+# libstdc++; link that statically (-l:, as clang turns -lstdc++ into -lc++
+# under our -stdlib=libc++) so the runtime image needs no C++ library.
 ifeq ($(HOST_UNAME),Darwin)
 TLS_CXXLIB := -lc++
 else
-TLS_CXXLIB := -lstdc++
+TLS_CXXLIB := -l:libstdc++.a
 endif
 
 CPPFLAGS := -I$(BORINGSSL_PATH)/include -DUSE_BORINGSSL $(CPPFLAGS)
@@ -194,6 +196,13 @@ CPPFLAGS := -DUSE_OPENSSL $(CPPFLAGS)
 
 LIBS	+= -lavscore -lrew $(TLS_LIBS) -lsodium -lusrsctp $(TLS_CXXLIB) \
 	-lm -lpthread -ldl
+
+# libre's re.mk adds -lssl -lcrypto when the sysroot has OpenSSL headers
+# (Linux with libssl-dev). They come first on the link line, so libre's TLS
+# calls would bind to the system OpenSSL instead of BoringSSL.
+ifeq ($(OPENSSL),)
+LIBS := $(filter-out -lssl -lcrypto,$(LIBS))
+endif
 
 ifeq ($(HOST_UNAME),Linux)
 #LIBS   += -lX11 -lXcomposite -lXdamage -lXext -lXfixes -lXrender -levent

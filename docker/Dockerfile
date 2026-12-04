@@ -19,7 +19,6 @@ RUN apt-get update \
        zlib1g-dev \
        libc++-dev \
        libc++abi-dev \
-       libssl-dev \
        libreadline-dev \
        libx11-dev \
        libxcomposite-dev \
@@ -29,20 +28,6 @@ RUN apt-get update \
        rsync \
        gettext-base \
     && rm -rf /var/lib/apt/lists/*
-
-ARG RUSTUP_VERSION=1.28.2
-ARG RUSTUP_SHA256=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c
-ARG RUST_VERSION=1.71.1
-ENV RUSTUP_HOME=/opt/rustup \
-    CARGO_HOME=/opt/cargo \
-    PATH=/opt/cargo/bin:$PATH
-RUN curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-       -o /tmp/rustup-init \
-       "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" \
-    && echo "${RUSTUP_SHA256}  /tmp/rustup-init" | sha256sum --check --strict \
-    && chmod +x /tmp/rustup-init \
-    && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_VERSION}" \
-    && rm /tmp/rustup-init
 
 WORKDIR /src
 COPY . .
