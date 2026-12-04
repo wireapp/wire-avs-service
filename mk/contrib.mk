@@ -102,11 +102,32 @@ $(CONTRIB_USRSCTP_TARGET): $(TOOLCHAIN_MASTER) $(CONTRIB_USRSCTP_CONFIG_TARGET) 
 CONTRIB_AVS_PATH := $(CONTRIB_BASE)/avs
 CONTRIB_AVS_BUILD_PATH := $(AVS_PATH)
 CONTRIB_AVS_TARGET := $(AVS_PATH)/lib/libavscore.a
+CONTRIB_AVS_TARBALL := $(dir $(AVS_PATH))avscore.tar.bz2
 
-$(CONTRIB_AVS_TARGET): $(TOOLCHAIN_MASTER)
+# Rerun AVS's build when a tracked AVS or libre/librew/librem/sodium file
+# changes (also after a submodule bump); AVS's own make then rebuilds what
+# changed. OpenSSL is only part of the OPENSSL=1 build. Without git
+# metadata (e.g. a Docker context without .git) the list is empty and AVS
+# builds only once per build dir, as before.
+CONTRIB_AVS_DIRS := Makefile mk src include \
+	contrib/re contrib/rew contrib/rem contrib/sodium
+ifneq ($(OPENSSL),)
+CONTRIB_AVS_DIRS += contrib/openssl
+endif
+CONTRIB_AVS_FILES := $(wildcard $(addprefix $(AVS_DIR)/, \
+	$(shell git -C $(AVS_DIR) ls-files --recurse-submodules \
+		-- $(CONTRIB_AVS_DIRS) 2>/dev/null)))
+
+# AVS's rule for the avscore tarball has no prerequisites: once it exists,
+# AVS never refreshes the dist copy ($(AVS_PATH)) that we link against.
+# Remove it so dist_host copies the fresh libraries and headers again, and
+# touch the target, as cp -a keeps the old time when nothing was rebuilt.
+$(CONTRIB_AVS_TARGET): $(TOOLCHAIN_MASTER) $(CONTRIB_AVS_FILES)
+	@rm -f $(CONTRIB_AVS_TARBALL)
 	@DO_NOT_UPDATE_CONFIG_SCRIPTS=1 \
 	make -C $(AVS_DIR) HAVE_WEBRTC= BUILD_BASE=$(AVS_BUILD_BASE) \
 		$(AVS_TLS_OPTIONS) dist_host
+	@touch $@
 
 .PHONY: contrib_avs
 contrib_avs: $(CONTRIB_AVS_TARGET)
