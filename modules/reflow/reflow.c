@@ -1179,18 +1179,21 @@ static void dtls_estab_handler(void *arg)
 	{
 		int version = 0;
 		uint16_t group = 0;
+		bool hrr = false;
+		int hrr_err;
 
 		tls_conn_version(rf->tls_conn, &version);
 		tls_conn_group(rf->tls_conn, &group);
+		hrr_err = tls_conn_hello_retry(rf->tls_conn, &hrr);
 
-		info("reflow(%p): DTLS version=%s group=%s (0x%04x)\n",
+		info("reflow(%p): DTLS version=%s group=%s (0x%04x) hrr=%s\n",
 		     rf, dtls_version_name(version),
 #ifdef USE_BORINGSSL
 		     group ? SSL_get_group_name(group) : "?",
 #else
 		     "?",
 #endif
-		     group);
+		     group, hrr_err ? "?" : (hrr ? "yes" : "no"));
 	}
 
 	if (rf->got_sdp) {
