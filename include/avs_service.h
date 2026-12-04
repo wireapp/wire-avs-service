@@ -90,6 +90,13 @@ struct conf *avs_service_conf(void);
 int avs_service_worker_count(void);
 uint64_t avs_service_fir_timeout(void);
 
+enum avs_service_dtls_mode {
+	AVS_SERVICE_DTLS_13_PQ = 0, /* DTLS 1.2-1.3, X25519MLKEM768 first */
+	AVS_SERVICE_DTLS_13,        /* DTLS 1.2-1.3, classical groups     */
+	AVS_SERVICE_DTLS_12,        /* DTLS 1.2 only, classical groups    */
+};
+enum avs_service_dtls_mode avs_service_dtls_mode(void);
+
 /*
  * Workers
  */

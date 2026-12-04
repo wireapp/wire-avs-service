@@ -95,6 +95,15 @@ expect_error 'sftTokenSecret with multiSFT is rejected' 'please set the secret a
 	--set multiSFT.enabled=true \
 	--set sftTokenSecret=some-secret
 
+# dtlsMode is passed as -d and validated
+expect 'dtlsMode defaults to 1.3-pq' present '-d 1.3-pq \'
+expect 'dtlsMode=1.2 passes -d 1.2' present '-d 1.2 \' \
+	--set-string dtlsMode=1.2
+expect 'dtlsMode=1.3 passes -d 1.3' present '-d 1.3 \' \
+	--set-string dtlsMode=1.3
+expect_error 'dtlsMode rejects unknown values' 'dtlsMode must be one of' \
+	--set-string dtlsMode=1.4
+
 # additionalCmdArgs is passed through verbatim
 expect 'additionalCmdArgs is passed through' present '-x 42' \
 	--set additionalCmdArgs='-x 42'

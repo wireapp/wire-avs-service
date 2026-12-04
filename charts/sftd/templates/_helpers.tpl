@@ -216,3 +216,14 @@ signatureAlgorithms: {{ toJson $tls.signatureAlgorithms }}
 {{- end }}
 {{- end }}
 {{- end }}
+
+{{/*
+DTLS mode passed to sftd -d; rejects anything sftd doesn't accept.
+*/}}
+{{- define "sftd.dtlsMode" -}}
+{{- $mode := toString (default "1.3-pq" .Values.dtlsMode) -}}
+{{- if not (has $mode (list "1.3-pq" "1.3" "1.2")) -}}
+{{- fail (printf "dtlsMode must be one of \"1.3-pq\", \"1.3\", \"1.2\" (got %q)" $mode) -}}
+{{- end -}}
+{{- $mode -}}
+{{- end -}}
