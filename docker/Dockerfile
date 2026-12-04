@@ -7,6 +7,7 @@ RUN apt-get update \
        curl \
        pkg-config \
        make \
+       cmake \
        gcc \
        git \
        clang \

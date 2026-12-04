@@ -31,6 +31,12 @@ RE_PATH := $(AVS_DIR)/contrib/re
 LIBRE_MK := $(RE_PATH)/mk/re.mk
 
 include $(LIBRE_MK)
+
+# OPENSSL=1 objects must not mix with the BoringSSL ones (see below)
+ifneq ($(OPENSSL),)
+BUILD := $(BUILD)-openssl
+endif
+
 include mk/modules.mk
 include mk/contrib.mk
 
@@ -142,7 +148,41 @@ JNI_SRCS	:= \
 
 CONTRIB_PROTOBUF_LIBS := $(shell pkg-config --libs 'libprotobuf-c >= 1.0.0')
 
-LIBS	+=  -lavscore -lrew -lre -lssl -lcrypto -lsodium -lusrsctp -lm -lpthread -ldl
+#--- TLS library ---
+#
+# sftd links a pinned BoringSSL (contrib/boringssl) for DTLS, TURN-over-TLS
+# and the HTTP client. libre is built a second time, against BoringSSL, in
+# $(BUILD)/re-boringssl; the copy AVS builds for itself links OpenSSL.
+#
+# make OPENSSL=1   -> ./sftd-openssl, linked with the OpenSSL that AVS
+#                     bundles (the pre-BoringSSL build), in $(BUILD)-openssl
+ifeq ($(OPENSSL),)
+BORINGSSL_PATH  := contrib/boringssl
+BORINGSSL_BUILD := $(BUILD)/boringssl
+BORINGSSL_LIBS  := $(BORINGSSL_BUILD)/libssl.a $(BORINGSSL_BUILD)/libcrypto.a
+BORINGSSL_STAMP := $(BORINGSSL_BUILD)/.built
+RE_BSSL_PATH    := $(BUILD)/re-boringssl
+RE_BSSL_LIB     := $(RE_BSSL_PATH)/libre.a
+
+# BoringSSL's libcrypto has C++ parts
+ifeq ($(HOST_UNAME),Darwin)
+TLS_CXXLIB := -lc++
+else
+TLS_CXXLIB := -lstdc++
+endif
+
+# USE_OPENSSL: re_sha.h must use <openssl/sha.h>, as libre itself does;
+# its own SHA_CTX typedef clashes with BoringSSL's base.h.
+CPPFLAGS := -I$(BORINGSSL_PATH)/include -DUSE_BORINGSSL -DUSE_OPENSSL \
+	$(CPPFLAGS)
+TLS_LIBS := $(RE_BSSL_LIB) $(BORINGSSL_LIBS)
+else
+TLS_LIBS := -lre -lssl -lcrypto
+BIN_SUFFIX := -openssl
+endif
+
+LIBS	+= -lavscore -lrew $(TLS_LIBS) -lsodium -lusrsctp $(TLS_CXXLIB) \
+	-lm -lpthread -ldl
 
 ifeq ($(HOST_UNAME),Linux)
 #LIBS   += -lX11 -lXcomposite -lXdamage -lXext -lXfixes -lXrender -levent
@@ -184,8 +224,43 @@ all: contrib $(MOD_BINS) $(BIN)
 
 $(BIN): $(CONTRIB_USRSCTP_TARGET) $(CONTRIB_AVS_TARGET) $(OBJS)
 	@echo "  LD      $@"
-	$(CC) $^ $(LFLAGS) -L$(BUILD)/lib -L$(AVS_PATH)/lib $(LIBS) -o $@
+	$(CC) $(filter-out $(RE_BSSL_LIB),$^) $(LFLAGS) -L$(BUILD)/lib -L$(AVS_PATH)/lib $(LIBS) -o $@
 #-static -pie
+
+ifeq ($(OPENSSL),)
+$(BIN): $(RE_BSSL_LIB) | $(BORINGSSL_STAMP)
+$(OBJS): | $(BORINGSSL_STAMP)
+
+# One stamp file: make 3.81 runs a rule with two outputs twice under -j.
+# BoringSSL only rebuilds when the submodule commit changes (if git
+# metadata is there; otherwise delete the stamp).
+$(BORINGSSL_STAMP): $(wildcard .git/modules/contrib/boringssl/HEAD)
+	cmake -S $(BORINGSSL_PATH) -B $(BORINGSSL_BUILD) \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_C_COMPILER=$(strip $(CC)) -DCMAKE_CXX_COMPILER=$(strip $(CXX)) \
+		-DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+		-DCMAKE_OSX_ARCHITECTURES=$(ARCH)
+	cmake --build $(BORINGSSL_BUILD) $(JOBS) --target ssl crypto
+	@touch $@
+
+# libre builds in its source dir, so build a copy. MAKEFLAGS is cleared so
+# our command-line BUILD= doesn't leak into libre's own make.
+$(RE_BSSL_LIB): $(BORINGSSL_STAMP) \
+		$(shell find $(RE_PATH)/src $(RE_PATH)/include $(RE_PATH)/mk \
+			-name '*.[hc]' -o -name '*.mk')
+	@mkdir -p $(RE_BSSL_PATH)
+	rsync -a --delete --exclude 'build-*' --exclude libre.a \
+		$(RE_PATH)/ $(RE_BSSL_PATH)/
+	MAKEFLAGS= $(MAKE) -C $(RE_BSSL_PATH) libre.a $(JOBS) \
+		BUILD=build-bssl \
+		SYSROOT="$(SYSROOT)" SYSROOT_ALT=/nonexistent \
+		EXTRA_CFLAGS="-DMAIN_DEBUG=0 -DTMR_DEBUG=0 -DUSE_BORINGSSL \
+			-I$(CURDIR)/$(BORINGSSL_PATH)/include" \
+		PREFIX= USE_ZLIB= \
+		USE_OPENSSL=1 USE_OPENSSL_DTLS=1 USE_OPENSSL_SRTP=1 \
+		USE_OPENSSL_AES=1 USE_OPENSSL_HMAC=1 USE_APPLE_COMMONCRYPTO=
+	@touch $@
+endif
 
 $(BUILD)/%.o: %.c $(BUILD_SRC) Makefile $(APP_MK)
 	@echo "  CC      $@"
@@ -194,6 +269,9 @@ $(BUILD)/%.o: %.c $(BUILD_SRC) Makefile $(APP_MK)
 $(BUILD)/%.o: %.cpp $(BUILD_SRC) Makefile $(APP_MK)
 	@echo "  CXX     $@"
 	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) -o $@ -c $< $(DFLAGS)
+
+$(BUILD):
+	@mkdir -p $@
 
 $(BUILD_SRC): Makefile
 	@mkdir -p $(BUILD_SRC) $(MOD_BLD)
