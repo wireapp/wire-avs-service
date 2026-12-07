@@ -7319,13 +7319,25 @@ static void tc_data_handler(struct turn_conn *tc, const struct sa *src,
 	     mbuf_get_left(mb), mbuf_buf(mb), mbuf_get_left(mb));
 }
 
+static bool clear_call_tc_handler(char *key, void *val, void *arg)
+{
+	struct call *call = val;
+	(void)key;
+
+	if (call->federate.tc == arg)
+		call->federate.tc = NULL;
+
+	return false;
+}
+
 static void tc_err_handler(int err, void *arg)
 {
 	struct group *group = arg;
+	struct turn_conn *tc = group->federate.tc;
 	struct le *le;
-	
+
 	info("group(%p): tc_error_handler: tc=%p err=%m\n",
-	     group, group->federate.tc, err);
+	     group, tc, err);
 
 	le = group->federate.pendingl.head;
 	while(le) {
@@ -7337,7 +7349,20 @@ static void tc_err_handler(int err, void *arg)
 		mem_deref(pm);
 	}
 
-	group->federate.tc = mem_deref(group->federate.tc);
+	/* The SFT calls of this group keep a copy of the pointer (also
+	 * provisional ones, which are in no group yet). Clear it before
+	 * freeing the turnconn, so that later sends fail (tc_send() with
+	 * NULL) instead of using freed memory.
+	 */
+	lock_write_get(g_sft->lock);
+	LIST_FOREACH(&group->calll, le) {
+		clear_call_tc_handler(NULL, le->data, tc);
+	}
+	dict_apply(g_sft->calls, clear_call_tc_handler, tc);
+	dict_apply(g_sft->provisional.calls, clear_call_tc_handler, tc);
+	lock_rel(g_sft->lock);
+
+	group->federate.tc = mem_deref(tc);
 }
 
 
