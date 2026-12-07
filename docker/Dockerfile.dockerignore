@@ -5,3 +5,5 @@ upload
 .github
 jenkins
 charts
+# autotools helpers (libsodium, googletest), not build output
+!**/build-aux

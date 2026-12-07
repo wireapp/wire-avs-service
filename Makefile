@@ -25,12 +25,25 @@ ifeq ($(AVS_DIR),)
 AVS_DIR := contrib/avs
 endif
 
-AVS_PATH := $(AVS_DIR)/build/dist/$(HOST_TARGET)/avscore
+# AVS is built against our BoringSSL (see TLS library below) in its own
+# build dir; OPENSSL=1 uses AVS's usual build, with its bundled OpenSSL.
+ifeq ($(OPENSSL),)
+AVS_BUILD_BASE := $(abspath $(AVS_DIR))/build-boringssl
+else
+AVS_BUILD_BASE := $(abspath $(AVS_DIR))/build
+endif
+AVS_PATH := $(AVS_BUILD_BASE)/dist/$(HOST_TARGET)/avscore
 
 RE_PATH := $(AVS_DIR)/contrib/re
 LIBRE_MK := $(RE_PATH)/mk/re.mk
 
 include $(LIBRE_MK)
+
+# OPENSSL=1 objects must not mix with the BoringSSL ones (see below)
+ifneq ($(OPENSSL),)
+BUILD := $(BUILD)-openssl
+endif
+
 include mk/modules.mk
 include mk/contrib.mk
 
@@ -53,8 +66,6 @@ CPPFLAGS += \
 	-DHAVE_INET6=1 \
 	-DHAVE_INTTYPES_H \
 	-DHAVE_STDBOOL_H \
-	-DHAVE_CRYPTOBOX \
-	-DHAVE_PROTOBUF \
 	-DSFT_PROJECT='"$(PROJECT)"' \
 	-DSFT_VERSION='"$(SFT_VERSION)"' \
 	-DUSE_REMB=0 \
@@ -144,7 +155,54 @@ JNI_SRCS	:= \
 
 CONTRIB_PROTOBUF_LIBS := $(shell pkg-config --libs 'libprotobuf-c >= 1.0.0')
 
-LIBS	+=  -lavscore -lrew -lre -lssl -lcrypto -lsodium -lusrsctp -lm -lpthread -ldl
+#--- TLS library ---
+#
+# sftd links a pinned BoringSSL (contrib/boringssl) for DTLS, TURN-over-TLS
+# and the HTTP client. We build it first and AVS builds libre and its own
+# libraries against it (BORINGSSL_PATH), instead of its bundled OpenSSL.
+#
+# make OPENSSL=1   -> ./sftd-openssl, linked with the OpenSSL that AVS
+#                     bundles (the pre-BoringSSL build), in $(BUILD)-openssl
+ifeq ($(OPENSSL),)
+BORINGSSL_PATH  := contrib/boringssl
+BORINGSSL_BUILD := $(BUILD)/boringssl
+BORINGSSL_LIBS  := $(BORINGSSL_BUILD)/libssl.a $(BORINGSSL_BUILD)/libcrypto.a
+BORINGSSL_STAMP := $(BORINGSSL_BUILD)/.built
+
+# BoringSSL's libcrypto has C++ parts. On Linux it is compiled against
+# libstdc++; link that statically (-l:, as clang turns -lstdc++ into -lc++
+# under our -stdlib=libc++) so the runtime image needs no C++ library.
+ifeq ($(HOST_UNAME),Darwin)
+TLS_CXXLIB := -lc++
+else
+TLS_CXXLIB := -l:libstdc++.a
+endif
+
+CPPFLAGS := -I$(BORINGSSL_PATH)/include -DUSE_BORINGSSL $(CPPFLAGS)
+TLS_LIBS := -lre $(BORINGSSL_LIBS)
+AVS_TLS_OPTIONS := \
+	BORINGSSL_PATH=$(abspath $(BORINGSSL_PATH)) \
+	BORINGSSL_LIB_PATH=$(abspath $(BORINGSSL_BUILD))
+else
+TLS_LIBS := -lre -lssl -lcrypto
+AVS_TLS_OPTIONS :=
+BIN_SUFFIX := -openssl
+endif
+
+# USE_OPENSSL, as libre is built: re_sha.h must use <openssl/sha.h> (its own
+# SHA_CTX typedef clashes with BoringSSL's base.h), and re_tls.h only
+# declares tls_openssl_context() with it.
+CPPFLAGS := -DUSE_OPENSSL $(CPPFLAGS)
+
+LIBS	+= -lavscore -lrew $(TLS_LIBS) -lsodium -lusrsctp $(TLS_CXXLIB) \
+	-lm -lpthread -ldl
+
+# libre's re.mk adds -lssl -lcrypto when the sysroot has OpenSSL headers
+# (Linux with libssl-dev). They come first on the link line, so libre's TLS
+# calls would bind to the system OpenSSL instead of BoringSSL.
+ifeq ($(OPENSSL),)
+LIBS := $(filter-out -lssl -lcrypto,$(LIBS))
+endif
 
 ifeq ($(HOST_UNAME),Linux)
 #LIBS   += -lX11 -lXcomposite -lXdamage -lXext -lXfixes -lXrender -levent
@@ -189,6 +247,26 @@ $(BIN): $(CONTRIB_USRSCTP_TARGET) $(CONTRIB_AVS_TARGET) $(OBJS)
 	$(CC) $^ $(LFLAGS) -L$(BUILD)/lib -L$(AVS_PATH)/lib $(LIBS) -o $@
 #-static -pie
 
+# our objects include AVS headers (sodium.h, re, rew) that AVS installs
+$(OBJS): | $(CONTRIB_AVS_TARGET)
+
+ifeq ($(OPENSSL),)
+$(CONTRIB_AVS_TARGET): | $(BORINGSSL_STAMP)
+$(OBJS): | $(BORINGSSL_STAMP)
+
+# One stamp file: make 3.81 runs a rule with two outputs twice under -j.
+# BoringSSL only rebuilds when the submodule commit changes (if git
+# metadata is there; otherwise delete the stamp).
+$(BORINGSSL_STAMP): $(wildcard .git/modules/contrib/boringssl/HEAD)
+	cmake -S $(BORINGSSL_PATH) -B $(BORINGSSL_BUILD) \
+		-DCMAKE_BUILD_TYPE=Release \
+		-DCMAKE_C_COMPILER=$(strip $(CC)) -DCMAKE_CXX_COMPILER=$(strip $(CXX)) \
+		-DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+		-DCMAKE_OSX_ARCHITECTURES=$(ARCH)
+	cmake --build $(BORINGSSL_BUILD) $(JOBS) --target ssl crypto
+	@touch $@
+endif
+
 $(BUILD)/%.o: %.c $(BUILD_SRC) Makefile $(APP_MK)
 	@echo "  CC      $@"
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ -c $< $(DFLAGS)
@@ -196,6 +274,9 @@ $(BUILD)/%.o: %.c $(BUILD_SRC) Makefile $(APP_MK)
 $(BUILD)/%.o: %.cpp $(BUILD_SRC) Makefile $(APP_MK)
 	@echo "  CXX     $@"
 	@$(CXX) $(CPPFLAGS) $(CXXFLAGS) -o $@ -c $< $(DFLAGS)
+
+$(BUILD):
+	@mkdir -p $@
 
 $(BUILD_SRC): Makefile
 	@mkdir -p $(BUILD_SRC) $(MOD_BLD)

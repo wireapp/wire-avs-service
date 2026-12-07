@@ -25,6 +25,7 @@ extern const char *avs_software;
  */
 
 int dtls_print_sha256_fingerprint(struct re_printf *pf, const struct tls *tls);
+int dtls_set_selfsigned_ecdsa(struct tls *tls);
 
 
 /*
