@@ -36,8 +36,8 @@ Usage (from the repo root):
     make -j8 && cp sftd /tmp/sftd.loss                       # BoringSSL
     make -j8 OPENSSL=1 && cp sftd-openssl /tmp/sftd-openssl.loss  # baseline
     git apply -R test/federation/sft-dtls-loss.patch  # undo, don't commit it
-    SFT_TEST_DTLS_LOSS=30 SFT_TEST_DTLS_LOSS_POST_MS=5000 python3 test/federation/run.py --case control \
-        --sftd /tmp/sftd.loss ...
+    SFT_TEST_DTLS_LOSS=30 SFT_TEST_DTLS_LOSS_POST_MS=5000 python3 ../wire-avs-test/federation/run.py \
+        --case control --sftd /tmp/sftd.loss ...
 
 run.py passes its environment on to sftd. Expected: PASS, with drops
 logged and handshakes taking longer (retransmission timers).

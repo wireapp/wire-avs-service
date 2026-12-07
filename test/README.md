@@ -1,50 +1,42 @@
-# sftd test harnesses
+# sftd tests
 
-Local end-to-end tests for sftd. They run natively on 127.0.0.1, use only
-the Python 3 standard library, and write all logs to a work directory
-(`--workdir`, default: a new temp dir). Each script's docstring has the
-full description and options (`--help`). Exit code: 0 = pass, 1 = a check
-failed, 2 = setup error.
+The end-to-end tests that drive clients with sftloader (`../wire-avs`) and
+use Wire's coturn (`../wire-coturn`) live in the
+[wire-avs-test](https://github.com/wireapp/wire-avs-test) repo, since they
+cover these repos together. It expects this repo next to it
+(`../wire-avs-service`):
 
-Most harnesses drive clients with sftloader (`../wire-avs`,
-`make sftloader`) and use Wire's coturn (`../wire-coturn`) for federation.
-
-| Harness | What it checks |
+| wire-avs-test | What it checks |
 |---|---|
-| `federation/run.py` | SFT federation over TURN: video between clients on different SFTs, tile switching, CONF_STREAMS recovery |
+| `federation/run.py` | SFT federation over TURN: video between clients on different SFTs, tile switching, CONF_STREAMS recovery; native or in Linux containers |
 | `memleak/run.py` | Memory leak soak: heap/RSS/fd/thread growth over rounds of calls |
 | `stress/run.py` | Crash stress: randomized client/peer/shutdown chaos until an sftd dies |
+
+Here, next to the code they test or patch:
+
+| Here | What it is |
+|---|---|
 | `browser/run.py` | A real browser (headless Chrome) as a client: ICE + DTLS handshake with sftd |
+| `federation/*.patch` | sftd fault-injection patches for the federation test |
+| `stress/make-asan.sh` | Builds `./sftd-asan` for the stress test |
 
-## federation/run.py
+`browser/run.py` uses only the Python 3 standard library and writes all logs
+to a work directory (`--workdir`, default: a new temp dir); `--help` lists
+the options. Exit code: 0 = pass, 1 = a check failed, 2 = setup error.
 
-```
-python3 test/federation/run.py --case control \
-    --sftd ./sftd --sftloader ../wire-avs/sftloader \
-    --certs ../wire-coturn/test --coturn <path to turnserver>
-```
+## Fault-injection patches
 
-Cases: `star` (default, host + 2 non-host SFTs), `control` (host + 1),
-`tiles` (rotating video tiles), `lost-streams` (needs an sftd built with
-`federation/sft-test-faults.patch`, see the top of the patch).
+Not applied in the tree; usage is at the top of each patch:
 
-`federation/sft-dtls-loss.patch` adds DTLS packet loss to sftd for
-handshake-under-loss tests (env `SFT_TEST_DTLS_LOSS*`, see the top of the
-patch).
+- `federation/sft-test-faults.patch`: drops CONF_STREAMS to other SFTs
+  (`--case lost-streams`)
+- `federation/sft-dtls-loss.patch`: DTLS packet loss (env
+  `SFT_TEST_DTLS_LOSS*`)
 
-## memleak/run.py
+## stress/make-asan.sh
 
-Topologies `single`, `fed2`, `fed3`; call modes `clean`, `abrupt`,
-`mixed`. On macOS it samples the malloc heap with `heap`; `--leaks` adds
-MallocStackLogging attribution.
-
-## stress/run.py
-
-```
-python3 test/stress/run.py --guard-malloc --time 1800      # macOS
-test/stress/make-asan.sh                                  # Linux:
-python3 test/stress/run.py --sftd ./sftd-asan --time 1800  # ASan
-```
+Builds `./sftd-asan` (sftd's own sources with ASan + UBSan, Linux) for
+wire-avs-test `stress/run.py --sftd ../wire-avs-service/sftd-asan`.
 
 ## browser/run.py
 
