@@ -2210,6 +2210,24 @@ static void jbuf_lost_handler(uint32_t ssrc, uint16_t seq, int nlost, void *arg)
 }
 #endif
 
+/* Move a simulcast layer (rid) of our client to a new ssrc */
+static void assign_rid_ssrc(struct call *call, const char *rid,
+			    uint32_t *pssrc, struct dep_desc **pdd,
+			    uint32_t ssrc, struct dep_desc *dd)
+{
+	info("call(%p): assigning ssrc=%u to rid-%s (was %u)\n",
+	     call, ssrc, streq(rid, RID_HI) ? "hi" : "lo", *pssrc);
+
+	if (0 == call->twcc.rssrc || *pssrc == call->twcc.rssrc)
+		call->twcc.rssrc = ssrc;
+
+	*pssrc = ssrc;
+
+	/* The dd structure of the old ssrc doesn't apply any more */
+	mem_deref(*pdd);
+	*pdd = mem_ref(dd);
+}
+
 static void process_dd(struct call *call,
 		       struct dep_desc **dd,
 		       struct dep_desc_frame **frame,
@@ -2912,33 +2930,26 @@ static void process_rtp(struct call *call,
 		stats = &call->audio.stats;
 	}
 	else if (!call->issft) {
-		if (0 == call->video.hi.ssrc ) {
-			//info("call(%p): no hi video current rid=%s\n", call, rid ? rid : "???");
-			if (rid && streq(rid, RID_HI)) {
-				info("call(%p): assigning ssrc=%u to rid-hi\n", call, rtp->ssrc);
-				call->video.hi.ssrc = rtp->ssrc;
-				if (0 == call->twcc.rssrc)
-					call->twcc.rssrc = rtp->ssrc;
-				update_ssrcv = true;
-			}
-			if (dd) {
-				call->video.hi.dd = mem_ref(dd);
-			}
+		/* The rid is authoritative: a packet with a rid whose
+		 * ssrc differs from the one we know (none yet, or the
+		 * client restarted its sender) moves the layer to the new
+		 * ssrc. Clients send the rid only in the first packets
+		 * of a stream, so a learnt ssrc is never cleared without
+		 * such a packet, see icall_datachan_estab_handler().
+		 */
+		if (rid && streq(rid, RID_HI)
+		    && rtp->ssrc != call->video.hi.ssrc) {
+			assign_rid_ssrc(call, RID_HI, &call->video.hi.ssrc,
+					&call->video.hi.dd, rtp->ssrc, dd);
+			update_ssrcv = true;
 		}
-		if (0 == call->video.lo.ssrc) {
-			//info("call(%p): no lo video current rid=%s\n", call, rid ? rid : "???");
-			if (rid && streq(rid, RID_LO)) {
-				info("call(%p): assigning ssrc=%u to rid-lo\n", call, rtp->ssrc);
-				call->video.lo.ssrc = rtp->ssrc;
-				if (0 == call->twcc.rssrc)
-					call->twcc.rssrc = rtp->ssrc;
-				update_ssrcv = true;
-			}
-			if (dd) {
-				call->video.lo.dd = mem_ref(dd);
-			}
+		else if (rid && streq(rid, RID_LO)
+			 && rtp->ssrc != call->video.lo.ssrc) {
+			assign_rid_ssrc(call, RID_LO, &call->video.lo.ssrc,
+					&call->video.lo.dd, rtp->ssrc, dd);
+			update_ssrcv = true;
 		}
-		
+
 		if (call->video.hi.ssrc && rtp->ssrc == call->video.hi.ssrc) {
 			call->video.started = true;
 			rst = RTP_STREAM_TYPE_VIDEO;
@@ -4697,8 +4708,13 @@ static void icall_datachan_estab_handler(struct icall *icall,
 	       "issft: %d group: %p userid: %s clientid: %s update=%d\n",
 	       call, call->issft, group, userid, clientid, update);	
 
-	call->video.hi.ssrc = 0;
-	call->video.lo.ssrc = 0;
+	/* Keep the video ssrcs learnt from the rid so far: video can
+	 * flow before the data channel is up (e.g. if the data channel
+	 * needed retransmissions), and clients only send the rid in the
+	 * first packets of a stream, so a cleared ssrc would never be
+	 * learnt again and the video not forwarded for the whole call.
+	 * New ssrcs after a restart come with a rid, see process_rtp().
+	 */
 	if (call->mf) {
 		call->audio.ssrc = mediaflow_get_ssrc(call->mf, "audio", false);
 		SFTLOG(LOG_LEVEL_INFO, "call has version: %d.%d.%d\n",
@@ -4708,6 +4724,8 @@ static void icall_datachan_estab_handler(struct icall *icall,
 			call->video.ssrc = mediaflow_get_ssrc(call->mf, "video", false);
 			call->video.hi.ssrc = call->video.ssrc;
 			call->video.lo.ssrc = call->video.ssrc;
+			call->video.hi.dd = mem_deref(call->video.hi.dd);
+			call->video.lo.dd = mem_deref(call->video.lo.dd);
 		}
 	}
 
@@ -4717,8 +4735,6 @@ static void icall_datachan_estab_handler(struct icall *icall,
 	call->video.hi.stats.freq_ms = 90;
 	call->video.lo.stats.freq_ms = 90;
 
-	call->video.hi.dd = mem_deref(call->video.hi.dd);
-	call->video.lo.dd = mem_deref(call->video.lo.dd);
 	call->video.hi.fir_seq = 0;
 	call->video.lo.fir_seq = 0;
 
