@@ -49,7 +49,9 @@
       "kind": "fixed",
       "description": "Packet loss reports: after an outage of more than about 30 packets on a client's connection to the SFT (0.6 seconds of audio, or a lost video keyframe), the RTCP receiver reports the SFT sends set the loss counters back to zero, so the client saw no loss for the outage. The SFT now uses the RFC 3550 limits and reports the whole loss. Every receiver report sent is logged at debug level.",
       "breaking": false,
-      "links": []
+      "links": [
+        "https://github.com/wireapp/wire-avs-service/pull/93"
+      ]
     },
     {
       "kind": "fixed",
