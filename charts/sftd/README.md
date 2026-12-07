@@ -59,6 +59,8 @@ usage: sftd [-a] [-I <addr>] [-p <port>] [-A <addr>] [-M <addr>] [-r <port>] [-u
 | `coredeumps.storageClassName`   |                 | Storage class to use for creating the Persistent Volumes that holds the coredumps                                                                                                     |
 | `clusterDomain`                 | `cluster.local` | The cluster's DNS domain apex, used to build in-cluster service FQDNs.                                                                                                                |
 | `additionalCmdArgs`             | `""`            | Additional command line arguments. Mostly useful for development (until options got their dedicated parameters.)                                                                      |
+| `dtlsMode`                      | `"1.3-pq"`      | DTLS for call media (sftd `-d`). `1.3-pq`: DTLS 1.3 with post-quantum X25519MLKEM768 key exchange preferred. `1.3`: DTLS 1.3, classical key exchange. `1.2`: DTLS 1.2 only.          |
+|                                 |                 | DTLS 1.2 clients and SFTs can connect in every mode. Set `1.3` or `1.2` to turn off the post-quantum groups or DTLS 1.3 if they cause problems.                                      |
 
 Please see [values.yaml](./values.yaml) for an overview of other parameters that can be configured.
 

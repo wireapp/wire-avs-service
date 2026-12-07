@@ -136,6 +136,14 @@ sftdDisco:
 # DOCS: https://docs.wire.com/understand/sft.html#prerequisites
 turnDiscoveryEnabled: false
 
+# DTLS mode for the media handshake (sftd -d):
+#   "1.3-pq" DTLS 1.2-1.3, post-quantum X25519MLKEM768 key exchange preferred
+#   "1.3"    DTLS 1.2-1.3, classical key exchange only
+#   "1.2"    DTLS 1.2 only (the handshake of sftd before BoringSSL)
+# DTLS 1.2 clients and SFTs connect in every mode. Use "1.2" or "1.3" as a
+# kill switch if DTLS 1.3 or the post-quantum groups cause problems.
+dtlsMode: "1.3-pq"
+
 # Additionally advertise the pod's internal IP as an ICE candidate, alongside the
 # external IP. Needed when the SFT is reachable on both an internal and an external
 # address: a TURN server in front of it must be given permission for both.
