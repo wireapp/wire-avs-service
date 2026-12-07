@@ -2,7 +2,7 @@
   "schemaVersion": "wire.component-release/v1alpha2",
   "component": "sftd",
   "version": "5.2.1",
-  "summary": "Fix release for video quality, federated calls and stability: client video reaches its normal bitrate, video between federated SFTs no longer goes missing, a switched video tile no longer shows the previous user, and sftd no longer crashes under heavy join and leave or at the end of a SIGTERM drain. Nothing changes in the chart or its values: coming from 5.2.0 there is nothing to do. Coming from a 5.0.x build, follow the 'Before upgrading' section of the 5.2.0 release note first.",
+  "summary": "Fix release for video quality, federated calls and stability: client video reaches its normal bitrate, video between federated SFTs no longer goes missing, a switched video tile no longer shows the previous user, the SFT reports packet loss correctly after a network outage, and sftd no longer crashes under heavy join and leave or at the end of a SIGTERM drain. Nothing changes in the chart or its values: coming from 5.2.0 there is nothing to do. Coming from a 5.0.x build, follow the 'Before upgrading' section of the 5.2.0 release note first.",
   "upgrade_from": ">=5.0.80",
   "changes": [
     {
@@ -43,6 +43,14 @@
       "breaking": false,
       "links": [
         "https://github.com/wireapp/wire-avs-service/pull/88"
+      ]
+    },
+    {
+      "kind": "fixed",
+      "description": "Packet loss reports: after an outage of more than about 30 packets on a client's connection to the SFT (0.6 seconds of audio, or a lost video keyframe), the RTCP receiver reports the SFT sends set the loss counters back to zero, so the client saw no loss for the outage. The SFT now uses the RFC 3550 limits and reports the whole loss. Every receiver report sent is logged at debug level.",
+      "breaking": false,
+      "links": [
+        "https://github.com/wireapp/wire-avs-service/pull/93"
       ]
     },
     {

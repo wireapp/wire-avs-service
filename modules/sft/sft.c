@@ -286,9 +286,13 @@ struct pending_stream {
 
 #define RTP_SEQ_MOD (1<<16)
 
+/* RFC 3550 A.1. A sequence number jump of MAX_DROPOUT or more is taken
+ * as a sender restart and resets the stats, so it must be well above
+ * any burst of loss we want to report (3000 is ~60 s of audio).
+ */
 #define SSRC_MIN_SEQUENTIAL 2
-#define SSRC_MAX_DROPOUT    30
-#define SSRC_MAX_MISORDER   10
+#define SSRC_MAX_DROPOUT    3000
+#define SSRC_MAX_MISORDER   100
 
 struct ssrc_stats {
 	uint32_t ssrc;
@@ -788,14 +792,14 @@ static void calc_rr(struct rtcp_rr *rr, struct ssrc_stats *s)
 	expected = rr->last_seq - s->base_seq + 1;
 	lost = expected - s->received;
 
-	/* Since this signed number is carried in 24 bits, it should be clamped
-	 * at 0x7fffff for positive loss or 0x800000 for negative loss rather
-	 * than wrapping around.
+	/* Since this signed number is carried in 24 bits, it is clamped
+	 * to [-0x800000, 0x7fffff] rather than wrapping around. Loss is
+	 * negative when duplicates arrive.
 	 */
 	if (lost > 0x7fffff)
 		lost = 0x7fffff;
-	else if (lost < 0)
-		lost = 0x800000;
+	else if (lost < -0x800000)
+		lost = -0x800000;
 
 	rr->lost = lost;
 	
@@ -1431,12 +1435,10 @@ static void send_rtcp_rr(struct call *call, uint32_t ssrc, uint32_t last_ntp)
 	rr.lsr = last_ntp;
 	rr.dlsr = 0;
 
-#if 0
-	info("send_rtcp_rr: call(%p): lssrc=%u(ssrc=%u) "
-	     "last_ntp=%08x last_seq=%d lost=%d.%d jitter=%d\n",
-	     call, lssrc, ssrc, stats,
-	     last_ntp, rr.last_seq, rr.fraction, rr.lost, rr.jitter);
-#endif
+	debug("RR_TX call(%p): kind=%s lssrc=%u ssrc=%u last_ntp=%08x "
+	      "last_seq=%u fraction=%u lost=%d jitter=%u\n",
+	      call, is_audio ? "audio" : "video", lssrc, ssrc, last_ntp,
+	      rr.last_seq, (unsigned)rr.fraction, (int)rr.lost, rr.jitter);
 	
 	(void)rtcp_encode(mb,
 			  RTCP_RR,
