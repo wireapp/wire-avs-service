@@ -264,3 +264,23 @@ dump:
 
 version:
 	@echo "$(SFT_VERSION)"
+
+#
+# CycloneDX SBOM of sftd, see contrib/avs/scripts/sbom/README.md.
+# Licence texts are read from the working tree, so SBOM_REF must be what is
+# checked out, with the submodules initialised. Needs python3 with
+# jsonschema, syft and network access to GitHub and the image registry.
+# SFTD_BASE_IMAGE overrides the scanned image (default: the pinned
+# ubuntu:22.04 base of docker/Dockerfile).
+#
+SBOM_DIR     := build/sbom
+SBOM_REF     ?= HEAD
+SBOM_VERSION ?= $(SFT_VERSION)
+
+.PHONY: sbom sbom_clean
+sbom:
+	@OUT=$(CURDIR)/$(SBOM_DIR) $(AVS_DIR)/scripts/sbom/run.sh sftd . \
+		$(SBOM_REF) $(SBOM_VERSION)
+
+sbom_clean:
+	@rm -rf $(SBOM_DIR)

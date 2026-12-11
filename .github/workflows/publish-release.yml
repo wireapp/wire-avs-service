@@ -23,6 +23,12 @@ on:
       WIRE_BUILDS_WRITE_ACCESS_GH_TOKEN:
         description: 'Commits the published chart to wireapp/wire-builds build.json (dev-sourced releases only)'
         required: false
+      DEPENDENCYTRACKURL:
+        description: 'Dependency-Track host that receives the SBOM of the release'
+        required: false
+      DEPENDENCYTRACKKEY:
+        description: 'Dependency-Track API key that uploads the SBOM of the release'
+        required: false
   workflow_dispatch:
     inputs:
       version:
@@ -42,6 +48,12 @@ jobs:
     permissions:
       contents: write
       id-token: write
+    outputs:
+      published: ${{ steps.publish_release.outcome == 'success' }}
+      version: ${{ steps.verify.outputs.version }}
+      source-commit: ${{ steps.verify.outputs.source-commit }}
+      image-repository: ${{ steps.verify.outputs.image-repository }}
+      image-digest: ${{ steps.verify.outputs.image-digest }}
     steps:
       - name: Resolve the draft release and download the candidate
         id: draft
@@ -361,3 +373,78 @@ jobs:
               esac
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  sbom:
+    name: SBOM to Dependency-Track
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.outputs.published == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    # The release is already published: a failed SBOM job shows on the run but does not fail it.
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.publish.outputs.source-commit }}
+          submodules: true
+          persist-credentials: false
+
+      - name: Fetch the submodules of wire-avs
+        run: git -C contrib/avs submodule update --init --depth 1
+
+      - name: Install jsonschema
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/sbom-venv"
+          "${RUNNER_TEMP}/sbom-venv/bin/pip" install --quiet --disable-pip-version-check \
+            --require-hashes --no-deps -r .github/sbom/jsonschema-requirements.txt
+
+      - name: Install syft
+        env:
+          SYFT_VERSION: 0.104.0
+          SYFT_SHA256: b988b2eacbabfaf95a2e47d149bbda94da1c9b7cfe990c262f4ccd6f26268d6a
+        run: |
+          set -euo pipefail
+          archive="syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
+            -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/${archive}"
+          echo "${SYFT_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
+          mkdir -p "${RUNNER_TEMP}/syft"
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/syft" syft
+          echo "${RUNNER_TEMP}/syft" >> "$GITHUB_PATH"
+
+      # SFTD_BASE_IMAGE is the image that syft scans. The published image replaces the
+      # default ubuntu base, so the packages of the runtime stage are in the SBOM.
+      - name: Generate the SBOM
+        env:
+          SBOM_REF: ${{ needs.publish.outputs.source-commit }}
+          SBOM_VERSION: ${{ needs.publish.outputs.version }}
+          SFTD_BASE_IMAGE: ${{ needs.publish.outputs.image-repository }}@${{ needs.publish.outputs.image-digest }}
+          PYTHON: ${{ runner.temp }}/sbom-venv/bin/python
+        run: |
+          set -euo pipefail
+          syft version
+          make --no-print-directory sbom SBOM_REF="$SBOM_REF" SBOM_VERSION="$SBOM_VERSION"
+
+      - name: Upload the SBOM as an artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-sftd-${{ needs.publish.outputs.version }}
+          path: |
+            build/sbom/sftd.final.licensed.cdx.json
+            build/sbom/sftd.THIRD_PARTY_NOTICES.txt
+          retention-days: 90
+
+      - name: Upload the SBOM to Dependency-Track
+        uses: DependencyTrack/gh-upload-sbom@331f980a6eba119842052f447c54b09e4888b4c6 # v4.3.0
+        with:
+          server-hostname: ${{ secrets.DEPENDENCYTRACKURL }}
+          api-key: ${{ secrets.DEPENDENCYTRACKKEY }}
+          project-name: sftd
+          project-version: ${{ needs.publish.outputs.version }}
+          bom-filename: build/sbom/sftd.final.licensed.cdx.json
+          auto-create: true
