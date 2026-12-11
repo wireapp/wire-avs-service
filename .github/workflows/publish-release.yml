@@ -23,6 +23,12 @@ on:
       WIRE_BUILDS_WRITE_ACCESS_GH_TOKEN:
         description: 'Commits the published chart to wireapp/wire-builds build.json (dev-sourced releases only)'
         required: false
+      DEPENDENCYTRACKURL:
+        description: 'Dependency-Track host that receives the SBOM of the release'
+        required: false
+      DEPENDENCYTRACKKEY:
+        description: 'Dependency-Track API key that uploads the SBOM of the release'
+        required: false
   workflow_dispatch:
     inputs:
       version:
@@ -96,6 +102,76 @@ jobs:
             echo "error: prepared source commit $SOURCE_COMMIT is no longer an ancestor of origin/${SOURCE_BRANCH}: the candidate is stale and must be prepared again" >&2
             exit 1
           fi
+
+      # The SBOM is a release gate: it runs before anything is promoted or published,
+      # so a failed generation or Dependency-Track upload fails the job and nothing is released.
+      # A second checkout of the exact source commit, with submodules, because run.sh reads
+      # the submodule pins and the licence texts from it.
+      - name: Checkout the source commit for the SBOM
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.verify.outputs.source-commit }}
+          path: sbom-src
+          submodules: true
+          persist-credentials: false
+
+      - name: Fetch the submodules of wire-avs for the SBOM
+        run: git -C sbom-src/contrib/avs submodule update --init --depth 1
+
+      - name: Install jsonschema
+        run: |
+          set -euo pipefail
+          python3 -m venv "${RUNNER_TEMP}/sbom-venv"
+          "${RUNNER_TEMP}/sbom-venv/bin/pip" install --quiet --disable-pip-version-check \
+            --require-hashes --no-deps -r sbom-src/.github/sbom/jsonschema-requirements.txt
+
+      - name: Install syft
+        env:
+          SYFT_VERSION: 0.104.0
+          SYFT_SHA256: b988b2eacbabfaf95a2e47d149bbda94da1c9b7cfe990c262f4ccd6f26268d6a
+        run: |
+          set -euo pipefail
+          archive="syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
+            -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}/${archive}"
+          echo "${SYFT_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
+          mkdir -p "${RUNNER_TEMP}/syft"
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/syft" syft
+          echo "${RUNNER_TEMP}/syft" >> "$GITHUB_PATH"
+
+      # SFTD_BASE_IMAGE is the image that syft scans. The candidate image, by the digest that
+      # is promoted below, replaces the default ubuntu base, so the packages of the runtime
+      # stage are in the SBOM.
+      - name: Generate the SBOM
+        env:
+          SBOM_REF: ${{ steps.verify.outputs.source-commit }}
+          SBOM_VERSION: ${{ steps.verify.outputs.version }}
+          SFTD_BASE_IMAGE: ${{ steps.verify.outputs.image-repository }}@${{ steps.verify.outputs.image-digest }}
+          PYTHON: ${{ runner.temp }}/sbom-venv/bin/python
+        run: |
+          set -euo pipefail
+          syft version
+          make --no-print-directory -C sbom-src sbom SBOM_REF="$SBOM_REF" SBOM_VERSION="$SBOM_VERSION"
+
+      - name: Upload the SBOM as an artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-sftd-${{ steps.verify.outputs.version }}
+          path: |
+            sbom-src/build/sbom/sftd.final.licensed.cdx.json
+            sbom-src/build/sbom/sftd.THIRD_PARTY_NOTICES.txt
+          retention-days: 90
+
+      - name: Upload the SBOM to Dependency-Track
+        uses: DependencyTrack/gh-upload-sbom@331f980a6eba119842052f447c54b09e4888b4c6 # v4.3.0
+        with:
+          server-hostname: ${{ secrets.DEPENDENCYTRACKURL }}
+          api-key: ${{ secrets.DEPENDENCYTRACKKEY }}
+          project-name: sftd
+          project-version: ${{ steps.verify.outputs.version }}
+          bom-filename: sbom-src/build/sbom/sftd.final.licensed.cdx.json
+          auto-create: true
 
       - name: Login to quay.io with the OIDC token of the job
         id: quay
