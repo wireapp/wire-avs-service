@@ -4,3 +4,6 @@
 [submodule "contrib/avs"]
 	path = contrib/avs
 	url = https://github.com/wireapp/wire-avs.git
+[submodule "contrib/boringssl"]
+	path = contrib/boringssl
+	url = https://boringssl.googlesource.com/boringssl.git

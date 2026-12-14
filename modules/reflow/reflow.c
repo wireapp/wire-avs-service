@@ -31,7 +31,6 @@
 #include "avs_icall.h"
 #include "avs_iflow.h"
 #include "avs_extmap.h"
-#include "avs_cert.h"
 #include "reflow.h"
 #include "vidcodec.h"
 #include "avs_network.h"
@@ -43,6 +42,8 @@
 #include "avs_service.h"
 #include "avs_service_turn.h"
 #include "dce.h"
+
+#include <openssl/ssl.h>
 
 #ifdef __APPLE__
 #       include "TargetConditionals.h"
@@ -2346,6 +2347,8 @@ int reflow_alloc(struct iflow		**flowp,
 		 enum icall_conv_type	conv_type,
 		 enum icall_call_type	call_type,
 		 enum icall_vstate	vstate,
+		 const char		*rec_path,
+		 const char		*play_path,
 		 void			*extarg)
 {
 	enum media_crypto cryptos;
@@ -2411,6 +2414,7 @@ int reflow_alloc(struct iflow		**flowp,
 			    reflow_close,
 			    NULL, //reflow_get_stats,
 			    NULL, //reflow_get_audio_level
+			    NULL, //reflow_update_ssrc
 			    reflow_debug);
 	list_append(&g_reflow.rfl, &rf->le, rf);
 
@@ -4444,7 +4448,7 @@ static void reflow_remove_ssrc(struct reflow *rf, uint32_t ssrc)
 	if (!rf)
 		return;
 	
-	srtp_remove_stream(rf->srtp_tx, ssrc);
+	re_srtp_remove_stream(rf->srtp_tx, ssrc);
 }
 
 static void mf_remove_ssrc(struct mediaflow *mf, uint32_t ssrc)
@@ -6163,6 +6167,37 @@ static const char *cipherv[] = {
 };
 
 
+/*
+ * Keep the DTLS handshake as it was with OpenSSL: DTLS 1.2 only, classical
+ * ECDHE groups. BoringSSL's DTLS_method() defaults to max DTLS 1.3 and offers
+ * X25519MLKEM768 first. This replaces avs cert_enable_ecdh()
+ * (SSL_CTX_set_ecdh_auto), which is a no-op in OpenSSL 3 and BoringSSL.
+ * With OpenSSL (make OPENSSL=1) the cap is a no-op: it has no DTLS 1.3.
+ */
+static int dtls_set_proto(struct tls *dtls)
+{
+	SSL_CTX *ctx = tls_openssl_context(dtls);
+
+	if (!ctx)
+		return EINVAL;
+
+	if (!SSL_CTX_set_min_proto_version(ctx, DTLS1_2_VERSION) ||
+	    !SSL_CTX_set_max_proto_version(ctx, DTLS1_2_VERSION)) {
+		warning("reflow: failed to set DTLS version\n");
+		return EINVAL;
+	}
+
+#ifdef USE_BORINGSSL
+	if (!SSL_CTX_set1_groups_list(ctx, "X25519:P-256:P-384")) {
+		warning("reflow: failed to set DTLS groups\n");
+		return EINVAL;
+	}
+#endif
+
+	return 0;
+}
+
+
 static int init_dtls(struct tls **dtlsp)
 {
 	int err;
@@ -6175,7 +6210,7 @@ static int init_dtls(struct tls **dtlsp)
 		goto out;
 	}
 
-	err = cert_enable_ecdh(dtls);
+	err = dtls_set_proto(dtls);
 	if (err)
 		goto out;
 
@@ -6185,7 +6220,7 @@ static int init_dtls(struct tls **dtlsp)
 		goto out;
 
 	info("msystem: generating ECDSA certificate\n");
-	err = cert_tls_set_selfsigned_ecdsa(dtls, "prime256v1");
+	err = dtls_set_selfsigned_ecdsa(dtls);
 	if (err) {
 		warning("msystem: failed to generate ECDSA"
 			" certificate"

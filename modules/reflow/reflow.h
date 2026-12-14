@@ -82,6 +82,8 @@ int reflow_alloc(struct iflow		**flowp,
 		 enum icall_conv_type	conv_type,
 		 enum icall_call_type	call_type,
 		 enum icall_vstate	vstate,
+		 const char		*rec_path,
+		 const char		*play_path,
 		 void			*extarg);
 
 int reflow_add_turn_server(struct iflow *iflow,
