@@ -72,6 +72,7 @@ struct avs_service {
 
 	int worker_count;
 	uint64_t fir_timeout;	
+	enum avs_service_dtls_mode dtls_mode;
 	bool use_turn;
 	bool use_auth;
 	bool is_draining;
@@ -89,6 +90,7 @@ struct log_line {
 
 static struct avs_service avsd = {
        .worker_count = NUM_WORKERS,
+       .dtls_mode = AVS_SERVICE_DTLS_13_PQ,
        .use_turn = false,
        .use_auth = false,
        .secret = PL_INIT,
@@ -118,7 +120,7 @@ static void usage(void)
 	(void)re_fprintf(stderr,
 			 "usage: sftd [-a] [-I <addr>] [-p <port>] [-A <addr>] [-B <addr>] [-M <addr>] [-r <port>] "
 			 "[-u <URL>] [-b <blacklist> [-l <prefix>] [-O <iflist>] "
-			 "[-q] [-w <count>] -T -t <URL> -s <path> -w <count>\n");
+			 "[-q] [-w <count>] [-d <dtls>] -T -t <URL> -s <path> -w <count>\n");
 	(void)re_fprintf(stderr, "\t-a              Force authorization\n"),
 	(void)re_fprintf(stderr, "\t-I <addr>       Address for HTTP requests (default: %s)\n",
 			 DEFAULT_REQ_ADDR);
@@ -142,6 +144,25 @@ static void usage(void)
 	(void)re_fprintf(stderr, "\t-t <url>        Multi SFT TURN URL\n");
 	(void)re_fprintf(stderr, "\t-s <path>       Path to shared secrets file\n");
 	(void)re_fprintf(stderr, "\t-w <count>      Worker count (default: %d)\n", NUM_WORKERS);
+	(void)re_fprintf(stderr, "\t-d <dtls>       DTLS mode (default: 1.3-pq)\n"
+			         "\t\t\t 1.3-pq: DTLS 1.2-1.3, X25519MLKEM768 preferred\n"
+			         "\t\t\t 1.3:    DTLS 1.2-1.3, classical groups only\n"
+			         "\t\t\t 1.2:    DTLS 1.2 only, classical groups only\n");
+}
+
+
+static int parse_dtls_mode(const char *str, enum avs_service_dtls_mode *modep)
+{
+	if (0 == str_casecmp(str, "1.3-pq"))
+		*modep = AVS_SERVICE_DTLS_13_PQ;
+	else if (0 == str_casecmp(str, "1.3"))
+		*modep = AVS_SERVICE_DTLS_13;
+	else if (0 == str_casecmp(str, "1.2"))
+		*modep = AVS_SERVICE_DTLS_12;
+	else
+		return EINVAL;
+
+	return 0;
 }
 
 static void signal_handler(int sig)
@@ -340,7 +361,7 @@ int main(int argc, char *argv[])
 
 	for (;;) {
 
-		const int c = getopt(argc, argv, "aA:B:b:c:f:I:k:l:M:O:p:qr:s:Tt:u:vw:x:");
+		const int c = getopt(argc, argv, "aA:B:b:c:d:f:I:k:l:M:O:p:qr:s:Tt:u:vw:x:");
 		if (0 > c)
 			break;
 
@@ -360,6 +381,15 @@ int main(int argc, char *argv[])
 		case 'b':
 			str_ncpy(avsd.blacklist, optarg,
 				 sizeof(avsd.blacklist));
+			break;
+
+		case 'd':
+			err = parse_dtls_mode(optarg, &avsd.dtls_mode);
+			if (err) {
+				error("sft: invalid DTLS mode: %s\n", optarg);
+				usage();
+				goto out;
+			}
 			break;
 
 		case 'f':
@@ -639,6 +669,11 @@ const struct pl *avs_service_secret(void)
 uint64_t avs_service_fir_timeout(void)
 {
 	return avsd.fir_timeout;
+}
+
+enum avs_service_dtls_mode avs_service_dtls_mode(void)
+{
+	return avsd.dtls_mode;
 }
 
 bool avs_service_is_draining(void)

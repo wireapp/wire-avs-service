@@ -242,6 +242,7 @@ spec:
                       ${ACCESS_ARGS} \
                       ${MULTI_SFT_ARGS} \
                       {{ if .Values.turnDiscoveryEnabled }}-T{{ end }} \
+                      -d {{ include "sftd.dtlsMode" . }} \
                       -u "https://{{ required "must specify host" .Values.host }}/sfts/${POD_NAME}" \
                       {{ .Values.additionalCmdArgs }} \
                       ${AUTH_SFT_ARGS}

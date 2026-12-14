@@ -6201,25 +6201,68 @@ static const char *cipherv[] = {
 
 
 /*
- * Keep the DTLS handshake as it was with OpenSSL: DTLS 1.2 only, classical
- * ECDHE groups. BoringSSL's DTLS_method() defaults to max DTLS 1.3 and offers
- * X25519MLKEM768 first. This replaces avs cert_enable_ecdh()
- * (SSL_CTX_set_ecdh_auto), which is a no-op in OpenSSL 3 and BoringSSL.
- * With OpenSSL (make OPENSSL=1) the cap is a no-op: it has no DTLS 1.3.
+ * DTLS versions and key exchange groups, set by sftd -d (default 1.3-pq):
+ *
+ *   1.3-pq  DTLS 1.2-1.3, X25519MLKEM768 preferred (post-quantum)
+ *   1.3     DTLS 1.2-1.3, classical groups only
+ *   1.2     DTLS 1.2 only, classical groups only (the pre-BoringSSL handshake)
+ *
+ * DTLS 1.2 stays the minimum, so clients that don't offer 1.3 still connect.
+ * X25519MLKEM768 is only used with 1.3. The group list is always set
+ * explicitly: BoringSSL's defaults would also offer X25519MLKEM768.
+ * This replaces avs cert_enable_ecdh() (SSL_CTX_set_ecdh_auto), which is a
+ * no-op in OpenSSL 3 and BoringSSL.
+ *
+ * DTLS 1.3 needs libre's post-handshake ACK timer fix (wireapp/re #6):
+ * without it a lost ACK of the client's Finished fails the client.
+ *
+ * With OpenSSL (make OPENSSL=1) there is no DTLS 1.3: every mode is 1.2.
  */
+#define DTLS_GROUPS_CLASSICAL "X25519:P-256:P-384"
+#define DTLS_GROUPS_PQ        "X25519MLKEM768:" DTLS_GROUPS_CLASSICAL
+
 static int dtls_set_proto(struct tls *dtls)
 {
+	enum avs_service_dtls_mode mode = avs_service_dtls_mode();
+	const char *groups = DTLS_GROUPS_CLASSICAL;
+	int max_version = DTLS1_2_VERSION;
 	int err;
+
+#ifdef DTLS1_3_VERSION
+	switch (mode) {
+
+	case AVS_SERVICE_DTLS_13_PQ:
+		max_version = DTLS1_3_VERSION;
+		groups = DTLS_GROUPS_PQ;
+		break;
+
+	case AVS_SERVICE_DTLS_13:
+		max_version = DTLS1_3_VERSION;
+		break;
+
+	case AVS_SERVICE_DTLS_12:
+	default:
+		break;
+	}
+#else
+	if (mode != AVS_SERVICE_DTLS_12) {
+		warning("reflow: DTLS 1.3 is not supported by this TLS"
+			" library, using DTLS 1.2\n");
+	}
+#endif
+
+	info("reflow: DTLS max version %s, groups %s\n",
+	     dtls_version_name(max_version), groups);
 
 	err = tls_set_min_proto_version(dtls, DTLS1_2_VERSION);
 	if (!err)
-		err = tls_set_max_proto_version(dtls, DTLS1_2_VERSION);
+		err = tls_set_max_proto_version(dtls, max_version);
 	if (err) {
 		warning("reflow: failed to set DTLS version (%m)\n", err);
 		return err;
 	}
 
-	err = tls_set_groups(dtls, "X25519:P-256:P-384");
+	err = tls_set_groups(dtls, groups);
 	if (err) {
 		warning("reflow: failed to set DTLS groups (%m)\n", err);
 		return err;
