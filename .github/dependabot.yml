@@ -7,6 +7,10 @@ updates:
     cooldown:
       default-days: 7
     groups:
+      # Every action of wire-rm-actions moves to the same release in one PR.
+      wire-rm-actions:
+        patterns:
+          - wireapp/wire-rm-actions/*
       major-updates:
         update-types:
           - major
