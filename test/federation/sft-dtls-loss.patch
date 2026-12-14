@@ -1,0 +1,155 @@
+Fault-injection hook for testing the DTLS handshake under packet loss
+(DTLS 1.3 / X25519MLKEM768 vs DTLS 1.2).
+
+NOT for production builds. It makes sftd drop a random share of the DTLS
+packets it sends and receives on client links, until that link's DTLS
+handshake is established. The share comes from the SFT_TEST_DTLS_LOSS
+environment variable in percent (unset or 0: nothing is dropped).
+SFT_TEST_DTLS_LOSS_POST_MS=<ms> (default 0) keeps dropping for that long
+after sftd sees the handshake as established. That covers the end of a
+DTLS 1.3 handshake: sftd's ACK of the client's Finished can get lost, and
+the client then retransmits Finished to an sftd that is already done.
+It also drops data channel (SCTP over DTLS) packets in that window.
+SFT_TEST_DTLS_DROP_TX_POST_MS=<ms> drops everything sftd sends for that
+long after the handshake, plus the DTLS 1.3 epoch-3 records it sends while
+completing it (its ACK of the client's Finished and its NewSessionTicket
+go out from the same SSL_accept() call that finishes the handshake). So
+the ACK is always lost and the client has to retransmit its last flight.
+SFT_TEST_DTLS_DROP_TX_MAX_BYTES=<n> limits that window to packets smaller
+than n bytes. With 1000 the ~1 KB NewSessionTicket gets through (so the
+client ACKs it and sftd's own retransmit timer stops) but every ACK sftd
+sends is lost: the case where libre must keep driving BoringSSL's ACK
+timer after the handshake.
+SFT_TEST_DTLS_TRACE=1 also logs every DTLS packet that is not dropped:
+"TEST: DTLS rx|tx hs|post N bytes hdr=0xNN +N ms" (hdr 0x14-0x17 = DTLS
+plaintext header, 0x2x/0x3x = DTLS 1.3 encrypted header; +ms since the
+handshake was established).
+Each drop is logged as
+"TEST: dropping DTLS rx|tx packet hs|post (N bytes, loss N%, +N ms)", so you can
+check that the run actually tested something. The handshake time is in
+the existing "DTLS established (N ms)" log line, the data channel setup
+time in "dce established (N ms)".
+
+Usage (from the repo root):
+
+    git apply test/federation/sft-dtls-loss.patch
+    make -j8 && cp sftd /tmp/sftd.loss                       # BoringSSL
+    make -j8 OPENSSL=1 && cp sftd-openssl /tmp/sftd-openssl.loss  # baseline
+    git apply -R test/federation/sft-dtls-loss.patch  # undo, don't commit it
+    SFT_TEST_DTLS_LOSS=30 SFT_TEST_DTLS_LOSS_POST_MS=5000 python3 ../wire-avs-test/federation/run.py \
+        --case control --sftd /tmp/sftd.loss ...
+
+run.py passes its environment on to sftd. Expected: PASS, with drops
+logged and handshakes taking longer (retransmission timers).
+If the patch no longer applies, re-add the hunks by hand: the helper above
+send_dtls_handler(), a call after its PACKET_DTLS check, and a call before
+dtls_recv_packet() in handle_dtls_packet(), all in modules/reflow/reflow.c.
+
+diff --git a/modules/reflow/reflow.c b/modules/reflow/reflow.c
+--- a/modules/reflow/reflow.c
++++ b/modules/reflow/reflow.c
+@@ -931,6 +931,82 @@
+ 	mem_deref(mb);
+ 
+ 	return err;
++}
++
++
++/* TEST ONLY (test/federation/sft-dtls-loss.patch):
++ * SFT_TEST_DTLS_LOSS=<pct> drops pct% of DTLS packets in both directions
++ * until the DTLS handshake is established, like a lossy network path.
++ * SFT_TEST_DTLS_LOSS_POST_MS=<ms> keeps dropping for ms after that, so
++ * the end of the handshake (DTLS 1.3 ACK of the client's Finished, which
++ * the client retransmits until it gets one) is lossy too.
++ * SFT_TEST_DTLS_DROP_TX_POST_MS=<ms> drops every DTLS packet sftd sends
++ * for ms after the handshake, plus the DTLS 1.3 epoch-3 records it sends
++ * while completing it (always loses sftd's ACK of the client's Finished).
++ * SFT_TEST_DTLS_DROP_TX_MAX_BYTES=<n> limits that to packets < n bytes,
++ * e.g. 1000 lets the ~1 KB NewSessionTicket through but not the ACKs.
++ * SFT_TEST_DTLS_TRACE=1 logs every DTLS packet that is not dropped.
++ */
++static bool test_drop_dtls(struct reflow *rf, const struct mbuf *mb,
++			   const char *dir)
++{
++	static bool inited = false;
++	static int pct, post_ms, txpost_ms, txmax, trace;
++	const char *env;
++	const char *phase = "hs";
++	uint64_t since = 0;
++	bool drop = false;
++
++	if (!inited) {
++		env = getenv("SFT_TEST_DTLS_LOSS");
++		pct = env ? atoi(env) : 0;
++		env = getenv("SFT_TEST_DTLS_LOSS_POST_MS");
++		post_ms = env ? atoi(env) : 0;
++		env = getenv("SFT_TEST_DTLS_DROP_TX_POST_MS");
++		txpost_ms = env ? atoi(env) : 0;
++		env = getenv("SFT_TEST_DTLS_DROP_TX_MAX_BYTES");
++		txmax = env ? atoi(env) : 0;
++		env = getenv("SFT_TEST_DTLS_TRACE");
++		trace = env ? atoi(env) : 0;
++		inited = true;
++	}
++
++	if (rf->rf_stats.dtls_estab >= 0) {
++		since = tmr_jiffies() - rf->ts_dtls
++			- (uint64_t)rf->rf_stats.dtls_estab;
++		phase = "post";
++		if (dir[0] == 't' && since < (uint64_t)txpost_ms
++		    && (txmax <= 0 || (int)mbuf_get_left(mb) < txmax))
++			drop = true;
++	}
++	else if (dir[0] == 't' && txpost_ms > 0 && mbuf_get_left(mb)
++		 && (mbuf_buf(mb)[0] & 0xe3) == 0x23
++		 && (txmax <= 0 || (int)mbuf_get_left(mb) < txmax)) {
++		/* DTLS 1.3 epoch-3 records sent while the handshake completes
++		 * (ACK of the client's Finished, NewSessionTicket): part of
++		 * the "post" window. */
++		phase = "post";
++		drop = true;
++	}
++	if (!drop && pct > 0
++	    && (rf->rf_stats.dtls_estab < 0 || since < (uint64_t)post_ms)
++	    && (int)(rand_u32() % 100) < pct)
++		drop = true;
++
++	if (drop) {
++		info("reflow(%p): TEST: dropping DTLS %s packet %s"
++		     " (%zu bytes, loss %d%%, +%llu ms)\n",
++		     rf, dir, phase, mbuf_get_left(mb), pct,
++		     (unsigned long long)since);
++	}
++	else if (trace) {
++		info("reflow(%p): TEST: DTLS %s %s %zu bytes"
++		     " hdr=0x%02x +%llu ms\n",
++		     rf, dir, phase, mbuf_get_left(mb),
++		     mbuf_get_left(mb) ? mbuf_buf(mb)[0] : 0,
++		     (unsigned long long)since);
++	}
++	return drop;
+ }
+ 
+ 
+@@ -950,6 +1026,11 @@
+ 		return false;
+ 	}
+ 
++	if (test_drop_dtls(rf, mb_pkt, "tx")) {
++		*err = 0;
++		return true;
++	}
++
+ 	++rf->rf_stats.dtls_pkt_sent;
+ 
+ 	/*
+@@ -1556,6 +1637,9 @@
+ 				" (%m)\n", rf, err);
+ 		}
+ 	}
++
++	if (test_drop_dtls(rf, mb, "rx"))
++		return;
+ 
+ 	dtls_recv_packet(rf->dtls_sock, &dummy_dtls_peer, mb);
+ }
