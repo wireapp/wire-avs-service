@@ -257,9 +257,11 @@ jobs:
 
       - name: Bump sftd in wire-builds
         id: wire_builds
-        if: ${{ !cancelled() && steps.publish_release.outcome == 'success' && steps.s3_chart.outcome == 'success' && steps.verify.outputs.source-ref == 'dev' }}
+        # wire-builds pins the OCI chart (pushed above), not the S3 copy in charts-avs.
+        if: ${{ !cancelled() && steps.publish_release.outcome == 'success' && steps.oci_chart.outcome == 'success' && steps.verify.outputs.source-ref == 'dev' }}
         env:
           WIRE_BUILDS_TOKEN: ${{ secrets.WIRE_BUILDS_WRITE_ACCESS_GH_TOKEN }}
+          CHART_REPOSITORY: ${{ steps.verify.outputs.chart-repository }}
           VERSION: ${{ steps.verify.outputs.version }}
           RELEASE_TYPE: ${{ steps.verify.outputs.type }}
           SOURCE_COMMIT: ${{ steps.verify.outputs.source-commit }}
@@ -300,7 +302,7 @@ jobs:
               build_json=$(
                 ./bin/set-chart-fields sftd \
                   "version=${VERSION}" \
-                  "repo=https://s3-eu-west-1.amazonaws.com/public.wire.com/charts-avs" \
+                  "repo=${CHART_REPOSITORY}" \
                   "meta.appVersion=${VERSION}" \
                   "meta.commitURL=${SERVER_URL}/${REPOSITORY}/commit/${SOURCE_COMMIT}" \
                   "meta.commit=${SOURCE_COMMIT}" \
@@ -335,6 +337,7 @@ jobs:
           OUTCOME: ${{ steps.wire_builds.outcome }}
           UPDATED: ${{ steps.wire_builds.outputs.updated }}
           SKIPPED: ${{ steps.wire_builds.outputs.skipped }}
+          CHART_REPOSITORY: ${{ steps.verify.outputs.chart-repository }}
           SOURCE_BRANCH: ${{ steps.verify.outputs.source-ref }}
           VERSION: ${{ steps.verify.outputs.version }}
         run: |
@@ -345,12 +348,12 @@ jobs:
               echo "> :information_source: Prepared from \`${SOURCE_BRANCH}\`: published to Quay and declared to the release managers only. \`charts-avs\` and \`wire-builds\` are updated by \`dev\`-sourced releases."
             else
               if [[ "$S3_OUTCOME" != "success" ]]; then
-                echo "> :x: The chart of v${VERSION} was **not** pushed to the S3 repository \`charts-avs\` (${S3_OUTCOME}). The release is published; run the publication again to push it. \`wire-builds\` is not bumped before the chart is there."
+                echo "> :x: The chart of v${VERSION} was **not** pushed to the S3 repository \`charts-avs\` (${S3_OUTCOME}). The release is published and \`wire-builds\` pins the OCI chart; push the chart to \`charts-avs\` by hand."
               fi
               case "$OUTCOME" in
                 success)
                   if [[ -n "${UPDATED:-}" ]]; then
-                    echo "> :arrow_up: \`wire-builds\` bumped to sftd \`${VERSION}\` on: \`${UPDATED}\`."
+                    echo "> :arrow_up: \`wire-builds\` bumped to sftd \`${VERSION}\` (\`${CHART_REPOSITORY}\`) on: \`${UPDATED}\`."
                   fi
                   if [[ -n "${SKIPPED:-}" ]]; then
                     echo "> :information_source: \`wire-builds\` already pinned \`${VERSION}\` on: \`${SKIPPED}\`."
