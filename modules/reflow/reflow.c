@@ -1146,6 +1146,19 @@ static size_t get_saltlen(enum srtp_suite suite)
 }
 
 
+static const char *dtls_version_name(int version)
+{
+	switch (version) {
+
+	case DTLS1_2_VERSION: return "DTLSv1.2";
+#ifdef DTLS1_3_VERSION
+	case DTLS1_3_VERSION: return "DTLSv1.3";
+#endif
+	default:              return "?";
+	}
+}
+
+
 static void dtls_estab_handler(void *arg)
 {
 	struct reflow *rf = arg;
@@ -1162,6 +1175,26 @@ static void dtls_estab_handler(void *arg)
 
 	info("           cipher %s\n",
 	     tls_cipher_name(rf->tls_conn));
+
+	{
+		int version = 0;
+		uint16_t group = 0;
+		bool hrr = false;
+		int hrr_err;
+
+		tls_conn_version(rf->tls_conn, &version);
+		tls_conn_group(rf->tls_conn, &group);
+		hrr_err = tls_conn_hello_retry(rf->tls_conn, &hrr);
+
+		info("reflow(%p): DTLS version=%s group=%s (0x%04x) hrr=%s\n",
+		     rf, dtls_version_name(version),
+#ifdef USE_BORINGSSL
+		     group ? SSL_get_group_name(group) : "?",
+#else
+		     "?",
+#endif
+		     group, hrr_err ? "?" : (hrr ? "yes" : "no"));
+	}
 
 	if (rf->got_sdp) {
 		if (!verify_fingerprint(rf, rf->sdp, rf->audio.sdpm, rf->tls_conn)) {
@@ -6176,23 +6209,21 @@ static const char *cipherv[] = {
  */
 static int dtls_set_proto(struct tls *dtls)
 {
-	SSL_CTX *ctx = tls_openssl_context(dtls);
+	int err;
 
-	if (!ctx)
-		return EINVAL;
-
-	if (!SSL_CTX_set_min_proto_version(ctx, DTLS1_2_VERSION) ||
-	    !SSL_CTX_set_max_proto_version(ctx, DTLS1_2_VERSION)) {
-		warning("reflow: failed to set DTLS version\n");
-		return EINVAL;
+	err = tls_set_min_proto_version(dtls, DTLS1_2_VERSION);
+	if (!err)
+		err = tls_set_max_proto_version(dtls, DTLS1_2_VERSION);
+	if (err) {
+		warning("reflow: failed to set DTLS version (%m)\n", err);
+		return err;
 	}
 
-#ifdef USE_BORINGSSL
-	if (!SSL_CTX_set1_groups_list(ctx, "X25519:P-256:P-384")) {
-		warning("reflow: failed to set DTLS groups\n");
-		return EINVAL;
+	err = tls_set_groups(dtls, "X25519:P-256:P-384");
+	if (err) {
+		warning("reflow: failed to set DTLS groups (%m)\n", err);
+		return err;
 	}
-#endif
 
 	return 0;
 }
