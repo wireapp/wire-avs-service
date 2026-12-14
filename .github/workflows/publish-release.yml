@@ -45,7 +45,7 @@ jobs:
     steps:
       - name: Resolve the draft release and download the candidate
         id: draft
-        uses: wireapp/wire-rm-actions/draft-release@813f008b900b1ad3284502f97cac343d80b1836b # v0.1.0
+        uses: wireapp/wire-rm-actions/draft-release@1879eef853f3b9c5d55872c9fcfe04583db9d9bf # v0.2.0
         with:
           mode: resolve
           version: ${{ inputs.version }}
@@ -55,7 +55,7 @@ jobs:
 
       - name: Verify the candidate against its release manifest
         id: verify
-        uses: wireapp/wire-rm-actions/release-manifest@813f008b900b1ad3284502f97cac343d80b1836b # v0.1.0
+        uses: wireapp/wire-rm-actions/release-manifest@1879eef853f3b9c5d55872c9fcfe04583db9d9bf # v0.2.0
         with:
           mode: verify
           manifest: ${{ steps.draft.outputs.manifest }}
@@ -99,12 +99,12 @@ jobs:
 
       - name: Login to quay.io with the OIDC token of the job
         id: quay
-        uses: wireapp/wire-rm-actions/quay-login@813f008b900b1ad3284502f97cac343d80b1836b # v0.1.0
+        uses: wireapp/wire-rm-actions/quay-login@1879eef853f3b9c5d55872c9fcfe04583db9d9bf # v0.2.0
         with:
           robot: wire+gha_wire-avs-service
 
       - name: Promote the image (no rebuild)
-        uses: wireapp/wire-rm-actions/promote-image@813f008b900b1ad3284502f97cac343d80b1836b # v0.1.0
+        uses: wireapp/wire-rm-actions/promote-image@1879eef853f3b9c5d55872c9fcfe04583db9d9bf # v0.2.0
         with:
           repository: ${{ steps.verify.outputs.image-repository }}
           digest: ${{ steps.verify.outputs.image-digest }}
@@ -128,7 +128,7 @@ jobs:
 
       - name: Publish the chart to the OCI registry
         id: oci_chart
-        uses: wireapp/wire-rm-actions/publish-chart@813f008b900b1ad3284502f97cac343d80b1836b # v0.1.0
+        uses: wireapp/wire-rm-actions/publish-chart@1879eef853f3b9c5d55872c9fcfe04583db9d9bf # v0.2.0
         with:
           chart-file: ${{ steps.verify.outputs.chart-path }}
           chart-name: sftd
@@ -180,7 +180,7 @@ jobs:
 
       - name: Complete the release manifest
         id: completed
-        uses: wireapp/wire-rm-actions/release-manifest@813f008b900b1ad3284502f97cac343d80b1836b # v0.1.0
+        uses: wireapp/wire-rm-actions/release-manifest@1879eef853f3b9c5d55872c9fcfe04583db9d9bf # v0.2.0
         with:
           mode: complete
           manifest: ${{ steps.draft.outputs.manifest }}
@@ -190,7 +190,7 @@ jobs:
 
       - name: Publish the GitHub Release
         id: publish_release
-        uses: wireapp/wire-rm-actions/draft-release@813f008b900b1ad3284502f97cac343d80b1836b # v0.1.0
+        uses: wireapp/wire-rm-actions/draft-release@1879eef853f3b9c5d55872c9fcfe04583db9d9bf # v0.2.0
         with:
           mode: publish
           version: ${{ steps.verify.outputs.version }}
@@ -222,7 +222,7 @@ jobs:
 
       - name: Register the release with the release managers
         if: ${{ !cancelled() && steps.publish_release.outcome == 'success' }}
-        uses: wireapp/wire-rm-actions/notify-rm@813f008b900b1ad3284502f97cac343d80b1836b # v0.1.0
+        uses: wireapp/wire-rm-actions/notify-rm@1879eef853f3b9c5d55872c9fcfe04583db9d9bf # v0.2.0
         with:
           rm-staging-url: ${{ vars.RM_STAGING_URL }}
           rm-staging-audience: wire-release-manager-staging
@@ -245,10 +245,13 @@ jobs:
       - name: Publish the chart to the S3 repository charts-avs (no rebuild)
         id: s3_chart
         if: ${{ !cancelled() && steps.publish_release.outcome == 'success' && steps.verify.outputs.source-ref == 'dev' }}
-        uses: wireapp/wire-rm-actions/publish-chart-s3@813f008b900b1ad3284502f97cac343d80b1836b # v0.1.0
+        uses: wireapp/wire-rm-actions/publish-chart-s3@1879eef853f3b9c5d55872c9fcfe04583db9d9bf # v0.2.0
         with:
           chart-file: ${{ steps.verify.outputs.chart-path }}
           s3-repository: charts-avs
+          # The bucket of charts-avs (public.wire.com), as in wire-server: v0.2.0
+          # pushes with the AWS CLI, which does not find the region by itself.
+          aws-region: eu-west-1
           aws-access-key-id: ${{ secrets.CHARTS_AVS_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.CHARTS_AVS_AWS_SECRET_ACCESS_KEY }}
 
