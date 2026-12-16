@@ -62,6 +62,8 @@ struct avs_service {
 	struct {
 		char url[256];
 		char secret_path[256];
+		char username[256];
+		char credential[256];
 	} turn;
 
 	struct {
@@ -141,6 +143,8 @@ static void usage(void)
 	(void)re_fprintf(stderr, "\t-T              Use TURN servers when gathering\n");
 	(void)re_fprintf(stderr, "\t-t <url>        Multi SFT TURN URL\n");
 	(void)re_fprintf(stderr, "\t-s <path>       Path to shared secrets file\n");
+	(void)re_fprintf(stderr, "\t-U <username>   Multi SFT TURN username (instead of generated)\n");
+	(void)re_fprintf(stderr, "\t-P <credential> Multi SFT TURN credential (with -U)\n");
 	(void)re_fprintf(stderr, "\t-w <count>      Worker count (default: %d)\n", NUM_WORKERS);
 }
 
@@ -340,7 +344,7 @@ int main(int argc, char *argv[])
 
 	for (;;) {
 
-		const int c = getopt(argc, argv, "aA:B:b:c:f:I:k:l:M:O:p:qr:s:Tt:u:vw:x:");
+		const int c = getopt(argc, argv, "aA:B:b:c:f:I:k:l:M:O:P:p:qr:s:Tt:U:u:vw:x:");
 		if (0 > c)
 			break;
 
@@ -409,6 +413,16 @@ int main(int argc, char *argv[])
 			load_secret(optarg);
 			break;
 			
+		case 'U':
+			str_ncpy(avsd.turn.username, optarg,
+				 sizeof(avsd.turn.username));
+			break;
+
+		case 'P':
+			str_ncpy(avsd.turn.credential, optarg,
+				 sizeof(avsd.turn.credential));
+			break;
+
 		case 'T':
 			info("avsd: using TURN\n");
 			avsd.use_turn = true;
@@ -619,6 +633,16 @@ const char *avs_service_federation_url(void)
 const char *avs_service_turn_url(void)
 {
 	return avsd.turn.url[0] != '\0' ? avsd.turn.url : NULL;
+}
+
+const char *avs_service_turn_username(void)
+{
+	return avsd.turn.username[0] != '\0' ? avsd.turn.username : NULL;
+}
+
+const char *avs_service_turn_credential(void)
+{
+	return avsd.turn.credential[0] != '\0' ? avsd.turn.credential : NULL;
 }
 
 bool avs_service_use_auth(void)

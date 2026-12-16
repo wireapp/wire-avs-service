@@ -7985,6 +7985,13 @@ static int module_init(void)
 		sft->fed_turn.credential[clen] = '\0';
 	}
 
+	if (avs_service_turn_username() && avs_service_turn_credential()) {
+		str_ncpy(sft->fed_turn.username, avs_service_turn_username(),
+			 sizeof(sft->fed_turn.username));
+		str_ncpy(sft->fed_turn.credential, avs_service_turn_credential(),
+			 sizeof(sft->fed_turn.credential));
+	}
+
 	info("sft: username: %s cred: %s\n", sft->fed_turn.username, sft->fed_turn.credential);
 	
 	worker_init();
