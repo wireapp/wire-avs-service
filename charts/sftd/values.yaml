@@ -80,6 +80,21 @@ resources: {}
 # address in that case, so sftd must advertise the discovered external IP.
 # mediaIP: __SFT_HOST_IP__
 
+# The UDP port range sftd binds its media sockets in, i.e. the argument to -P
+# (inclusive). These are the ports clients send media to, one per call
+# participant and media interface (see -O in additionalCmdArgs), so size the
+# range for the expected number of participants. Set both or neither.
+#
+# Unset, sftd takes its media ports from the kernel's ephemeral range
+# (net.ipv4.ip_local_port_range). Set a range when another hostNetwork service
+# on the node needs its own UDP ports, for example coturn's relay ports
+# (49152-65535 by default), or to open only this range in a firewall.
+#
+# Requires an sftd image with the -P option.
+mediaPorts:
+  min: null
+  max: null
+
 externalIpHelper:
   # This helper runs only when mediaIP references __SFT_EXT_IP__, which is the
   # default. A host or literal mediaIP removes the helper and its RBAC.

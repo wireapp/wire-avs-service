@@ -6,7 +6,7 @@ installed as part of the `wire-server` umbrella chart.
 ## Parameters
 
 ```
-usage: sftd [-a] [-I <addr>] [-p <port>] [-A <addr>] [-M <addr>] [-r <port>] [-u <URL>] [-b <blacklist> [-l <prefix>] [-O <iflist>] [-q] [-w <count>] -T -t <URL> -s <path> -w <count>
+usage: sftd [-a] [-I <addr>] [-p <port>] [-A <addr>] [-M <addr>] [-r <port>] [-u <URL>] [-b <blacklist> [-l <prefix>] [-O <iflist>] [-P <min>-<max>] [-q] [-w <count>] -T -t <URL> -s <path> -w <count>
 	-a              Force authorization
 	-I <addr>       Address for HTTP requests (default: 127.0.0.1)
 	-p <port>       Port for HTTP requests (default: 8585)
@@ -16,6 +16,9 @@ usage: sftd [-a] [-I <addr>] [-p <port>] [-A <addr>] [-M <addr>] [-r <port>] [-u
 	-u <URL>        URL to use in responses
 	-O <iflist>     Comma seperated list of interface names for media
 			 Example: eth0,eth1
+	-P <min>-<max>  Port range for media, inclusive
+			 (default: the kernel's ephemeral ports)
+			 Example: 32768-49151
 	-b <blacklist>  Comma seperated client version blacklist
 			 Example: <6.2.9,6.2.11
 	-l <prefix>     Log to file with prefix
@@ -58,6 +61,7 @@ usage: sftd [-a] [-I <addr>] [-p <port>] [-A <addr>] [-M <addr>] [-r <port>] [-u
 |                                 |                 | Required: configure `core_pattern` in the kernel of worker to be `/var/coredumps/core.%t.%h.%e.%p` or similar (same directory)                                                        |
 | `coredeumps.storageClassName`   |                 | Storage class to use for creating the Persistent Volumes that holds the coredumps                                                                                                     |
 | `clusterDomain`                 | `cluster.local` | The cluster's DNS domain apex, used to build in-cluster service FQDNs.                                                                                                                |
+| `mediaPorts.min`, `mediaPorts.max` | unset     | Inclusive UDP port range for sftd's media sockets (`-P <min>-<max>`). Set both or neither; unset, sftd takes ephemeral ports from the kernel. See [Port conflicts and `hostNetwork`](#port-conflicts-and-hostnetwork). |
 | `additionalCmdArgs`             | `""`            | Additional command line arguments. Mostly useful for development (until options got their dedicated parameters.)                                                                      |
 
 Please see [values.yaml](./values.yaml) for an overview of other parameters that can be configured.
@@ -341,6 +345,18 @@ kernel for free ports, which by default are in the `32768-61000` range
 On a default installation these ranges do not overlap and sftd should never have
 conflicts with kubernetes components. You should however check that on your OS
 these ranges aren't configured differently.
+
+sftd binds one UDP media socket per call participant and media interface (all host interfaces, or those given with `-O`). These are the ports clients send media to, on the address sftd advertises (`mediaIP`). With `mediaPorts.min` and `mediaPorts.max` set, sftd binds them in that range instead of the kernel's ephemeral range, and fails to add a participant's candidate when every port in the range is in use. Size the range for the expected number of participants per node.
+
+Set a range when another service with `hostNetwork` on the same node needs its own UDP ports, for example coturn, whose relay ports default to `49152-65535`:
+
+```yaml
+mediaPorts:
+  min: 32768
+  max: 49151
+```
+
+The two services then use separate ranges without narrowing the kernel's `net.ipv4.ip_local_port_range`, which would apply to every outgoing connection of the node. Open the range for UDP in the node's firewall. The kernel can still hand ports of the range to other sockets on the node, sftd's own internal sockets among them; sftd skips ports in use. To keep the range for sftd alone, add it to `net.ipv4.ip_local_reserved_ports`, which reserves ports from ephemeral allocation only, without narrowing the kernel's range.
 
 # Future work
 
