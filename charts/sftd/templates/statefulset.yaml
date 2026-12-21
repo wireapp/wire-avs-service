@@ -240,6 +240,9 @@ spec:
                       -I "${POD_IP}" \
                       -M "${POD_IP}" \
                       ${ACCESS_ARGS} \
+              {{- with include "sftd.mediaPortRange" . }}
+                      -P {{ . }} \
+              {{- end }}
                       ${MULTI_SFT_ARGS} \
                       {{ if .Values.turnDiscoveryEnabled }}-T{{ end }} \
                       -u "https://{{ required "must specify host" .Values.host }}/sfts/${POD_NAME}" \

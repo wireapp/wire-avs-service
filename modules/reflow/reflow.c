@@ -3366,6 +3366,44 @@ static uint16_t calc_local_preference(const char *ifname, int af)
 }
 
 
+/*
+ * Bind a UDP socket for a host candidate on the address of 'addr' and a
+ * port in the media port range (-P). Without a range, *usp is left NULL
+ * and trice binds an ephemeral port itself.
+ */
+static int media_udp_listen(struct udp_sock **usp, const struct sa *addr)
+{
+	struct sa laddr;
+	uint16_t min, max;
+	uint32_t n, start, i;
+	int err = EADDRINUSE;
+
+	*usp = NULL;
+
+	if (!avs_service_media_port_range(&min, &max))
+		return 0;
+
+	n = (uint32_t)max - min + 1;
+	start = rand_u32() % n;
+
+	for (i = 0; i < n; i++) {
+		sa_cpy(&laddr, addr);
+		sa_set_port(&laddr, (uint16_t)(min + (start + i) % n));
+
+		err = udp_listen(usp, &laddr, NULL, NULL);
+		if (!err)
+			return 0;
+		if (err != EADDRINUSE)
+			break;
+	}
+
+	warning("reflow: no media port for %j in %u-%u (%m)\n",
+		addr, min, max, err);
+
+	return err;
+}
+
+
 /* NOTE: only ADDRESS portion of 'addr' is used */
 int reflow_add_local_host_candidate(struct reflow *rf,
 				       const char *ifname,
@@ -3401,13 +3439,20 @@ int reflow_add_local_host_candidate(struct reflow *rf,
 	}
 
 	if (!rf->privacy_mode) {
+		struct udp_sock *us;
+
+		err = media_udp_listen(&us, addr);
+		if (err)
+			return err;
+
 		err = trice_lcand_add(&lcand, rf->trice,
 				      ICE_COMPID_RTP,
 				      IPPROTO_UDP, prio, addr, NULL,
 				      ICE_CAND_TYPE_HOST, NULL,
 				      0,     /* tcptype */
-				      NULL,  /* sock */
+				      us,    /* sock, NULL: ephemeral port */
 				      0);
+		mem_deref(us);
 		if (err) {
 			warning("reflow(%p): add_local_host[%j]"
 				" failed (%m)\n",
@@ -6017,13 +6062,20 @@ static bool interface_handler(const char *ifname, const struct sa *sa,
 
 	//if (!rf->privacy_mode) {
 	{
+		struct udp_sock *us;
+
+		err = media_udp_listen(&us, sa);
+		if (err)
+			goto out;
+
 		err = trice_lcand_add(&lcand, rf->trice,
 				      ICE_COMPID_RTP,
 				      IPPROTO_UDP, prio, sa, NULL,
 				      ICE_CAND_TYPE_HOST, NULL,
 				      0,     /* tcptype */
-				      NULL,  /* sock */
+				      us,    /* sock, NULL: ephemeral port */
 				      0);
+		mem_deref(us);
 		if (err) {
 			RFLOG(LOG_LEVEL_WARN,
 			      "local_host[%j] failed (%m)\n",

@@ -169,6 +169,31 @@ would advertise one address twice.
 {{- if or (contains "__SFT_POD_IP__" $ip) (contains "__SFT_HOST_IP__" $ip) -}}true{{- end -}}
 {{- end -}}
 
+{{/*
+The argument of sftd's -P option ("<min>-<max>") from mediaPorts, or "" when
+neither bound is set, in which case sftd keeps taking ephemeral ports from the
+kernel. Fails the render when only one bound is set or the range is invalid.
+*/}}
+{{- define "sftd.mediaPortRange" -}}
+{{- $ports := .Values.mediaPorts | default dict -}}
+{{- $min := $ports.min -}}
+{{- $max := $ports.max -}}
+{{- if or (not (kindIs "invalid" $min)) (not (kindIs "invalid" $max)) -}}
+{{- if or (kindIs "invalid" $min) (kindIs "invalid" $max) -}}
+{{- fail "mediaPorts.min and mediaPorts.max must be set together" -}}
+{{- end -}}
+{{- if not (and (regexMatch "^[0-9]+$" (toString $min)) (regexMatch "^[0-9]+$" (toString $max))) -}}
+{{- fail "mediaPorts.min and mediaPorts.max must be port numbers" -}}
+{{- end -}}
+{{- $min = int64 $min -}}
+{{- $max = int64 $max -}}
+{{- if or (lt $min 1) (gt $max 65535) (gt $min $max) -}}
+{{- fail "mediaPorts must satisfy 1 <= mediaPorts.min <= mediaPorts.max <= 65535" -}}
+{{- end -}}
+{{- printf "%d-%d" $min $max -}}
+{{- end -}}
+{{- end -}}
+
 {{/* ListenerSet TLS/ALPN settings. */}}
 {{- define "sftd.downstreamTls" -}}
 {{- $tls := .Values.gateway.tls -}}

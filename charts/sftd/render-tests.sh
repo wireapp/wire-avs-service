@@ -148,6 +148,27 @@ expect 'mediaIP=__SFT_HOST_IP__ keeps the ServiceAccount' present 'kind: Service
 	--set mediaIP=__SFT_HOST_IP__
 TEMPLATE="templates/statefulset.yaml"
 
+# mediaPorts passes -P only when set, and only as a valid range
+expect 'mediaPorts unset omits -P' absent ' -P '
+expect 'mediaPorts passes -P <min>-<max>' present '  -P 32768-49151 \' \
+	--set mediaPorts.min=32768 --set mediaPorts.max=49151
+expect 'mediaPorts accepts a single port' present '  -P 40000-40000 \' \
+	--set mediaPorts.min=40000 --set mediaPorts.max=40000
+expect 'mediaPorts=null omits -P' absent ' -P ' \
+	--set mediaPorts=null
+expect_error 'mediaPorts.min without max is rejected' 'mediaPorts.min and mediaPorts.max must be set together' \
+	--set mediaPorts.min=32768
+expect_error 'mediaPorts.max without min is rejected' 'mediaPorts.min and mediaPorts.max must be set together' \
+	--set mediaPorts.max=49151
+expect_error 'mediaPorts.min above max is rejected' '1 <= mediaPorts.min <= mediaPorts.max <= 65535' \
+	--set mediaPorts.min=49151 --set mediaPorts.max=32768
+expect_error 'mediaPorts.max above 65535 is rejected' '1 <= mediaPorts.min <= mediaPorts.max <= 65535' \
+	--set mediaPorts.min=32768 --set mediaPorts.max=65536
+expect_error 'mediaPorts.min of 0 is rejected' '1 <= mediaPorts.min <= mediaPorts.max <= 65535' \
+	--set mediaPorts.min=0 --set mediaPorts.max=49151
+expect_error 'mediaPorts that are not numbers are rejected' 'must be port numbers' \
+	--set-string mediaPorts.min=low --set mediaPorts.max=49151
+
 # coredumps raise the core limit before exec
 expect 'coredumps.enabled raises the core limit' present 'ulimit -c unlimited' \
 	--set coredumps.enabled=true \

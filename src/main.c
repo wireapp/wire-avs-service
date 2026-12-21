@@ -17,6 +17,7 @@
  */
 
 #define _DEFAULT_SOURCE
+#include <errno.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -58,6 +59,11 @@ struct avs_service {
 	char blacklist[256];
 
 	struct list ifl;
+
+	struct {
+		uint16_t min;
+		uint16_t max;
+	} media_ports;
 
 	struct {
 		char url[256];
@@ -118,7 +124,7 @@ static void usage(void)
 	(void)re_fprintf(stderr,
 			 "usage: sftd [-a] [-I <addr>] [-p <port>] [-A <addr>] [-B <addr>] [-M <addr>] [-r <port>] "
 			 "[-u <URL>] [-b <blacklist> [-l <prefix>] [-O <iflist>] "
-			 "[-q] [-w <count>] -T -t <URL> -s <path> -w <count>\n");
+			 "[-P <min>-<max>] [-q] [-w <count>] -T -t <URL> -s <path> -w <count>\n");
 	(void)re_fprintf(stderr, "\t-a              Force authorization\n"),
 	(void)re_fprintf(stderr, "\t-I <addr>       Address for HTTP requests (default: %s)\n",
 			 DEFAULT_REQ_ADDR);
@@ -134,6 +140,9 @@ static void usage(void)
 	(void)re_fprintf(stderr, "\t-u <URL>        URL to use in responses\n");
 	(void)re_fprintf(stderr, "\t-O <iflist>     Comma seperated list of interface names for media\n"
 			         "\t\t\t Example: eth0,eth1\n");
+	(void)re_fprintf(stderr, "\t-P <min>-<max>  Port range for media, inclusive\n"
+			         "\t\t\t (default: the kernel's ephemeral ports)\n"
+			         "\t\t\t Example: 32768-49151\n");
 	(void)re_fprintf(stderr, "\t-b <blacklist>  Comma seperated client version blacklist\n"
 			         "\t\t\t Example: <6.2.9,6.2.11\n");
 	(void)re_fprintf(stderr, "\t-l <prefix>     Log to file with prefix\n");
@@ -323,6 +332,35 @@ static void generate_iflist(struct list *ifl, const char *ifstr)
 }
 
 
+/* Parse "<min>-<max>" into an inclusive port range, 1 <= min <= max <= 65535 */
+static int parse_port_range(uint16_t *minp, uint16_t *maxp, const char *str)
+{
+	unsigned long min, max;
+	char *end;
+
+	if (!str_isset(str))
+		return EINVAL;
+
+	errno = 0;
+	min = strtoul(str, &end, 10);
+	if (errno || end == str || *end != '-')
+		return EINVAL;
+
+	str = end + 1;
+	max = strtoul(str, &end, 10);
+	if (errno || end == str || *end != '\0')
+		return EINVAL;
+
+	if (min < 1 || max > 65535 || min > max)
+		return ERANGE;
+
+	*minp = (uint16_t)min;
+	*maxp = (uint16_t)max;
+
+	return 0;
+}
+
+
 int main(int argc, char *argv[])
 {
 	enum log_level log_level = LOG_LEVEL_DEBUG;
@@ -340,7 +378,7 @@ int main(int argc, char *argv[])
 
 	for (;;) {
 
-		const int c = getopt(argc, argv, "aA:B:b:c:f:I:k:l:M:O:p:qr:s:Tt:u:vw:x:");
+		const int c = getopt(argc, argv, "aA:B:b:c:f:I:k:l:M:O:P:p:qr:s:Tt:u:vw:x:");
 		if (0 > c)
 			break;
 
@@ -393,6 +431,17 @@ int main(int argc, char *argv[])
 			generate_iflist(&avsd.ifl, optarg);
 			break;
 			
+		case 'P':
+			err = parse_port_range(&avsd.media_ports.min,
+					       &avsd.media_ports.max, optarg);
+			if (err) {
+				re_fprintf(stderr, "sftd: invalid port range"
+					   " for -P: %s\n", optarg);
+				usage();
+				goto out;
+			}
+			break;
+
 		case 'p':
 			sa_set_port(&avsd.req_addr, atoi(optarg));
 			break;
@@ -514,6 +563,11 @@ int main(int argc, char *argv[])
 	re_printf("welcome to AVS-service -- using '%s'\n", avs_version_str());
 	info("welcome to AVS-service -- using '%s'\n", avs_version_str());
 
+	if (avsd.media_ports.min) {
+		info("media port range: %u-%u\n",
+		     avsd.media_ports.min, avsd.media_ports.max);
+	}
+
 	sa_init(&goog, AF_INET);
 	sa_set_str(&goog, "8.8.8.8", DNS_PORT);
 	err = dnsc_alloc(&avsd.dnsc, NULL, &goog, 1);
@@ -569,6 +623,20 @@ struct sa  *avs_service_alt_media_addr(void)
 struct list  *avs_service_iflist(void)
 {
 	return (avsd.ifl.head != NULL) ? &avsd.ifl : NULL;
+}
+
+
+bool avs_service_media_port_range(uint16_t *minp, uint16_t *maxp)
+{
+	if (!avsd.media_ports.min)
+		return false;
+
+	if (minp)
+		*minp = avsd.media_ports.min;
+	if (maxp)
+		*maxp = avsd.media_ports.max;
+
+	return true;
 }
 
 

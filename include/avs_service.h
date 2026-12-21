@@ -54,6 +54,9 @@ struct avs_service_ifentry {
 };
 struct list  *avs_service_iflist(void);
 
+/* Inclusive port range for media sockets (-P); false when unset */
+bool avs_service_media_port_range(uint16_t *minp, uint16_t *maxp);
+
 struct sa  *avs_service_metrics_addr(void);
 struct sa  *avs_service_sft_req_addr(void);
 const char *avs_service_url(void);
